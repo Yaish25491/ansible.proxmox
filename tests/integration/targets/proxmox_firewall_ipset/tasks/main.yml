@@ -6,7 +6,6 @@
   module_defaults:
     group/ansible.proxmox.proxmox:
       api_user: '{{ proxmox_api_user | default(omit, true) }}'
-      api_password: '{{ proxmox_api_password | default(omit, true) }}'
       api_token_id: '{{ proxmox_api_token_id | default(omit, true) }}'
       api_token_secret: '{{ proxmox_api_token_secret | default(omit, true) }}'
       api_otp: '{{ proxmox_api_otp | default(omit, true) }}'

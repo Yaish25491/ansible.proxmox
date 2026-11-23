@@ -1,0 +1,18 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Independently select the populated generated interface in both modes
+  ansible.proxmox.proxmox_node_network_info:
+    node: '{{ proxmox_node }}'
+    iface: '{{ network_sdn_interface.iface }}'
+    type: '{{ network_sdn_interface.type }}'
+  check_mode: '{{ item }}'
+  loop: [false, true]
+  register: network_sdn_selected
+- name: Require exact native generated observations without mutations
+  ansible.builtin.assert:
+    that:
+      - item is not changed
+      - item.interfaces == [network_sdn_interface]
+  loop: '{{ network_sdn_selected.results }}'

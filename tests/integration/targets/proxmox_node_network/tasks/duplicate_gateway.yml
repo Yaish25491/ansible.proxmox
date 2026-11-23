@@ -1,0 +1,30 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Reject another gateway in the same designated VRF
+  ansible.proxmox.proxmox_node_network:
+    node: '{{ proxmox_node }}'
+    iface: '{{ network_test_alias }}'
+    vrf: '{{ network_test_vrf }}'
+    gateway: 192.0.2.254
+  check_mode: '{{ network_gateway_mode }}'
+  loop:
+    - false
+    - true
+  loop_control:
+    loop_var: network_gateway_mode
+  register: network_duplicate_gateway
+  ignore_errors: true
+- name: Independently inspect the preserved alias
+  ansible.proxmox.proxmox_node_network_info:
+    node: '{{ proxmox_node }}'
+    iface: '{{ network_test_alias }}'
+  register: network_alias_after_gateway
+- name: Require rejection without assigning a gateway
+  ansible.builtin.assert:
+    that:
+      - network_duplicate_gateway.results | rejectattr('failed', 'equalto', true) | list | length == 0
+      - network_duplicate_gateway.results | selectattr('changed', 'equalto', true) | list | length == 0
+      - '''gateway'' not in network_alias_after_gateway.interfaces[0]'
+      - '''vrf'' not in network_alias_after_gateway.interfaces[0]'

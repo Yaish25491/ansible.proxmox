@@ -1,0 +1,86 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+proxmox_node: pve01
+network_test_allow_staging: true
+network_test_full_coverage: true
+network_test_marker: Ansible owned network {{ integration_resource_ids | join("-") }}
+network_test_bridge: vmbr{{ integration_resource_ids[0] }}
+network_test_bond: bond{{ integration_resource_ids[0] }}
+network_test_vlan: '{{ network_test_bridge }}.42'
+network_test_fixtures:
+  - iface: '{{ network_test_spare_nics[0] }}'
+    type: eth
+  - iface: '{{ network_test_spare_nics[1] }}'
+    type: eth
+  - iface: '{{ network_test_bond }}'
+    type: bond
+    slaves: []
+    bond_mode: active-backup
+  - iface: '{{ network_test_bridge }}'
+    type: bridge
+    bridge_ports: []
+    bridge_vlan_aware: true
+    cidr: 192.0.2.1/24
+    cidr6: fd53:7c9e:47::1/64
+  - iface: '{{ network_test_vlan }}'
+    type: vlan
+    vlan_raw_device: '{{ network_test_bridge }}'
+    vlan_id: 42
+  - iface: '{{ network_test_alias }}'
+    type: alias
+    cidr: 192.0.2.43/24
+  - iface: '{{ network_test_ovs_bridge }}'
+    type: OVSBridge
+    ovs_ports: []
+  - iface: '{{ network_test_ovs_internal }}'
+    type: OVSIntPort
+    ovs_bridge: '{{ network_test_ovs_bridge }}'
+    ovs_tag: 42
+    ovs_options: vlan_mode=access
+  - iface: '{{ network_test_ovs_bond }}'
+    type: OVSBond
+    ovs_bridge: '{{ network_test_ovs_bridge }}'
+    ovs_bonds: []
+    bond_mode: active-backup
+  - iface: cfg{{ integration_resource_ids[0] }}
+    type: unknown
+    comments: '{{ network_test_marker }}'
+  - iface: '{{ network_test_custom_vlan }}'
+    type: vlan
+    vlan_raw_device: '{{ network_test_bridge }}'
+    vlan_id: 43
+  - iface: lo:{{ integration_resource_ids[1] }}
+    type: alias
+    cidr: 203.0.113.10/32
+  - iface: '{{ network_test_preseeded_ifaces[0] }}'
+    type: eth
+  - iface: '{{ network_test_preseeded_ifaces[1] }}'
+    type: eth
+  - iface: '{{ network_test_preseeded_ifaces[2] }}'
+    type: eth
+network_test_preseeded_ifaces:
+  - eth{{ integration_resource_ids[0] | int + 40000 }}
+  - eth{{ integration_resource_ids[0] | int + 50000 }}
+  - eth{{ integration_resource_ids[0] | int + 60000 }}
+network_test_allow_reload: false
+network_test_spare_nics:
+  - eth{{ integration_resource_ids[0] }}
+  - eth{{ integration_resource_ids[1] }}
+network_test_vrf: vrf{{ integration_resource_ids[0] }}
+network_test_alias: '{{ network_test_bridge }}:42'
+network_test_ovs_bridge: vmbr{{ integration_resource_ids[1] }}
+network_test_ovs_internal: int{{ integration_resource_ids[0] }}
+network_test_ovs_bond: bond{{ integration_resource_ids[1] }}
+network_test_custom_vlan: vlx{{ integration_resource_ids[0] }}
+network_test_denied_user: ansible-net-{{ integration_resource_ids | join('') }}@pve
+network_test_sdn_zone: nz{{ integration_resource_ids[0] }}
+network_test_sdn_vnet: nv{{ integration_resource_ids[0] }}
+network_test_sdn_fabric: nf{{ integration_resource_ids[0] }}
+network_test_in_guest: false
+network_test_guest_storage: local-lvm
+network_test_media_storage: local
+network_test_guest_vmid: '{{ integration_resource_ids[0] }}'
+network_test_guest_name: ansible-netenv-{{ integration_resource_ids | join('-') }}
+network_test_image_url: https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2

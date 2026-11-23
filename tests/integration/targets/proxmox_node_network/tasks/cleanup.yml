@@ -1,0 +1,81 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Remove guest-owned kernel dummy devices before verifying configuration removal
+  ansible.builtin.command:
+    argv: [ip, link, delete, '{{ item }}']
+  loop: '{{ network_test_runtime_nics | default([]) }}'
+  register: network_runtime_removed
+  changed_when: network_runtime_removed.rc == 0
+  failed_when: network_runtime_removed.rc != 0 and 'Cannot find device' not in network_runtime_removed.stderr
+  when:
+    - network_test_in_guest | bool
+    - network_test_runtime_nics | default([]) | length > 0
+  ignore_errors: true
+- name: Retain failed dummy-device cleanup while continuing configuration removal
+  ansible.builtin.set_fact:
+    network_cleanup_errors: "{{ network_cleanup_errors + ['dummy-nics'] }}"
+  when: network_runtime_removed is failed
+- name: Attempt removal of each owned fixture in dependency order
+  ansible.builtin.include_tasks: remove.yml
+  loop: '{{ network_test_owned | reverse | list }}'
+  loop_control:
+    loop_var: network_remove_iface
+- name: Apply fixture removal inside the exclusively owned guest
+  ansible.proxmox.proxmox_node_network:
+    node: '{{ proxmox_node }}'
+    state: applied
+  register: network_cleanup_applied
+  when:
+    - network_test_in_guest | bool
+    - network_test_allow_reload | bool
+    - network_cleanup_errors | length == 0
+  ignore_errors: true
+- name: Retain failed cleanup reloads
+  ansible.builtin.set_fact:
+    network_cleanup_errors: "{{ network_cleanup_errors + ['network-reload'] }}"
+  when: network_cleanup_applied is failed
+- name: Independently list configuration after every cleanup attempt
+  ansible.proxmox.proxmox_node_network_info:
+    node: '{{ proxmox_node }}'
+  register: network_cleanup_final
+  ignore_errors: true
+  no_log: true
+- name: Independently read system bridges after cleanup
+  ansible.proxmox.proxmox_node_network_info:
+    node: '{{ proxmox_node }}'
+    iface: '{{ network_system_bridge }}'
+  loop: [vmbr0, vmbr1]
+  loop_control:
+    loop_var: network_system_bridge
+  register: network_test_system_after
+  no_log: true
+- name: Require unchanged vmbr0 and vmbr1 configuration
+  ansible.builtin.assert:
+    that:
+      - network_system_before_config == network_system_after_config
+    fail_msg: >-
+      {{ {'bridge': 'vmbr' ~ item, 'before': network_system_before_config,
+          'after': network_system_after_config} | to_nice_json }}
+  loop: [0, 1]
+  vars:
+    network_system_before_config: >-
+      {{ (network_test_system_before.results[item].interfaces | first | default({})) | dict2items
+         | rejectattr('key', 'in', ['active', 'exists', 'priority']) | items2dict }}
+    network_system_after_config: >-
+      {{ (network_test_system_after.results[item].interfaces | first | default({})) | dict2items
+         | rejectattr('key', 'in', ['active', 'exists', 'priority']) | items2dict }}
+- name: Require independent absence of every owned fixture
+  ansible.builtin.assert:
+    that:
+      - network_cleanup_final is succeeded
+      - network_cleanup_final.interfaces | map(attribute='iface') | intersect(network_test_owned) | length == 0
+      - network_cleanup_final.changes == ''
+  no_log: true
+- name: Require every cleanup operation and verification to have succeeded
+  ansible.builtin.assert:
+    that:
+      - network_cleanup_errors | default([]) | length == 0
+    fail_msg: One or more owned network fixtures could not be safely removed or verified. Inspect the cleanup failures before
+      further staging.

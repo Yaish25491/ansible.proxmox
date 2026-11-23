@@ -1,0 +1,198 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Exercise native settings and independent observations
+  ansible.builtin.include_tasks: scenario.yml
+  loop:
+    - parameters:
+        iface: '{{ network_test_bridge }}'
+        vrf: '{{ network_test_vrf }}'
+        ip_forward: false
+      expected:
+        vrf: '{{ network_test_vrf }}'
+        ip-forward: 0
+    - parameters:
+        iface: '{{ network_test_bridge }}'
+        gateway: 192.0.2.254
+        gateway6: fd53:7c9e:47::ff
+        cidr6: fd53:7c9e:47::1/64
+      expected:
+        gateway: 192.0.2.254
+        gateway6: fd53:7c9e:47::ff
+  loop_control:
+    loop_var: network_scenario
+- name: Verify duplicate-gateway rejection
+  ansible.builtin.include_tasks: duplicate_gateway.yml
+- name: Exercise native settings and independent observations
+  ansible.builtin.include_tasks: scenario.yml
+  loop:
+    - parameters:
+        iface: '{{ network_test_bridge }}'
+        address: 192.0.2.10
+        netmask: 255.255.255.128
+        address6: fd53:7c9e:47::10
+        netmask6: 80
+      expected:
+        cidr: 192.0.2.10/25
+        cidr6: fd53:7c9e:47::10/80
+    - parameters:
+        iface: '{{ network_test_bridge }}'
+        cidr: 192.0.2.1/24
+        cidr6: fd53:7c9e:47::1/64
+      expected:
+        cidr: 192.0.2.1/24
+        cidr6: fd53:7c9e:47::1/64
+    - parameters:
+        iface: '{{ network_test_custom_vlan }}'
+        vlan_raw_device: '{{ network_test_bond }}'
+        vlan_id: 44
+      expected:
+        vlan-raw-device: '{{ network_test_bond }}'
+        vlan-id: 44
+    - parameters:
+        iface: '{{ network_test_custom_vlan }}'
+        vlan_raw_device: '{{ network_test_bridge }}'
+        vlan_id: 43
+      expected:
+        vlan-raw-device: '{{ network_test_bridge }}'
+        vlan-id: 43
+    - parameters:
+        iface: '{{ network_test_alias }}'
+        reset:
+          - address
+      missing:
+        - address
+        - netmask
+        - cidr
+    - parameters:
+        iface: '{{ network_test_alias }}'
+        cidr: 192.0.2.43/24
+      expected:
+        cidr: 192.0.2.43/24
+    - parameters:
+        iface: '{{ network_test_bridge }}'
+        ip_forward: true
+      expected:
+        ip-forward: 1
+    - parameters:
+        iface: '{{ network_test_bridge }}'
+        reset:
+          - vrf
+          - ip_forward
+          - gateway
+          - gateway6
+      missing:
+        - vrf
+        - ip-forward
+        - gateway
+        - gateway6
+    - parameters:
+        iface: '{{ network_test_bridge }}'
+        mtu: 1400
+        autostart: true
+      expected:
+        mtu: 1400
+        autostart: 1
+    - parameters:
+        iface: '{{ network_test_bridge }}'
+        reset:
+          - mtu
+        autostart: false
+      expected:
+        autostart: 0
+      missing:
+        - mtu
+    - parameters:
+        iface: '{{ network_test_bond }}'
+        bond_mode: active-backup
+        reset:
+          - bond_xmit_hash_policy
+        slaves: '{{ network_test_spare_nics }}'
+        bond_primary: '{{ network_test_spare_nics[0] }}'
+      expected:
+        bond_mode: active-backup
+        bond-primary: '{{ network_test_spare_nics[0] }}'
+        slaves: '{{ network_test_spare_nics | sort | join('' '') }}'
+    - parameters:
+        iface: '{{ network_test_bond }}'
+        slaves: []
+        reset:
+          - bond_primary
+          - bond_mode
+      expected:
+        bond_mode: balance-rr
+      missing:
+        - bond-primary
+  loop_control:
+    loop_var: network_scenario
+
+- name: Exercise every Linux bond mode with prediction and no-op checks
+  ansible.builtin.include_tasks: scenario.yml
+  vars:
+    network_scenario:
+      parameters:
+        iface: '{{ network_test_bond }}'
+        bond_mode: '{{ network_linux_mode }}'
+      expected:
+        bond_mode: '{{ network_linux_mode }}'
+  loop: [active-backup, balance-xor, broadcast, 802.3ad, balance-tlb, balance-alb, balance-rr]
+  loop_control:
+    loop_var: network_linux_mode
+- name: Exercise every transmit hash policy with prediction and no-op checks
+  ansible.builtin.include_tasks: scenario.yml
+  vars:
+    network_scenario:
+      parameters:
+        iface: '{{ network_test_bond }}'
+        bond_mode: balance-xor
+        bond_xmit_hash_policy: '{{ network_hash_policy }}'
+      expected:
+        bond_mode: balance-xor
+        bond_xmit_hash_policy: '{{ network_hash_policy }}'
+  loop: [layer2, layer2+3, layer3+4]
+  loop_control:
+    loop_var: network_hash_policy
+- name: Exercise the native implicit VLAN bridge-port reference
+  ansible.builtin.include_tasks: scenario.yml
+  vars:
+    network_scenario:
+      parameters:
+        iface: '{{ network_test_bridge }}'
+        bridge_ports: ['{{ network_test_bond }}.71']
+      expected:
+        bridge_ports: '{{ network_test_bond }}.71'
+- name: Reject deletion of a parent referenced through an implicit VLAN
+  ansible.proxmox.proxmox_node_network:
+    node: '{{ proxmox_node }}'
+    iface: '{{ network_test_bond }}'
+    state: absent
+  check_mode: '{{ item }}'
+  loop: [false, true]
+  register: network_implicit_parent
+  ignore_errors: true
+- name: Require the implicit dependency to protect its parent in both modes
+  ansible.builtin.assert:
+    that:
+      - item is failed
+      - item is not changed
+      - "'referenced' in item.msg"
+  loop: '{{ network_implicit_parent.results }}'
+- name: Independently verify no extra VLAN stanza was created
+  ansible.proxmox.proxmox_node_network_info:
+    node: '{{ proxmox_node }}'
+    iface: '{{ network_test_bond }}.71'
+  register: network_implicit_stanza
+- name: Require the native absence of a separate implicit VLAN stanza
+  ansible.builtin.assert:
+    that:
+      - network_implicit_stanza.interfaces == []
+- name: Clear the implicit VLAN reference and repeat
+  ansible.builtin.include_tasks: scenario.yml
+  vars:
+    network_scenario:
+      parameters:
+        iface: '{{ network_test_bridge }}'
+        bridge_ports: []
+      expected:
+        bridge_ports: ''

@@ -1,0 +1,33 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Read each owned synthetic Ethernet stanza
+  ansible.proxmox.proxmox_node_network_info:
+    node: '{{ proxmox_node }}'
+    iface: '{{ network_spare }}'
+  register: network_test_spare_initial
+  loop: '{{ network_test_spare_nics }}'
+  loop_control:
+    loop_var: network_spare
+  no_log: true
+- name: Require owned manual stanzas without a kernel device
+  ansible.builtin.assert:
+    that:
+      - network_spare.interfaces | length == 1
+      - network_spare.interfaces[0].type == 'eth'
+      - network_spare.interfaces[0].iface in network_test_owned
+      - network_spare.interfaces[0].comments | trim == network_test_marker
+      - not network_spare.interfaces[0].exists | default(false) | bool
+      - network_spare.interfaces[0].method | default('manual') == 'manual'
+      - network_spare.interfaces[0].method6 | default('manual') == 'manual'
+      - not network_spare.interfaces[0].address | default('')
+      - not network_spare.interfaces[0].address6 | default('')
+      - not network_spare.interfaces[0].gateway | default('')
+      - not network_spare.interfaces[0].gateway6 | default('')
+      - not network_spare.interfaces[0].vrf | default('')
+      - '''ip-forward'' not in network_spare.interfaces[0]'
+  loop: '{{ network_test_spare_initial.results }}'
+  loop_control:
+    loop_var: network_spare
+  no_log: true

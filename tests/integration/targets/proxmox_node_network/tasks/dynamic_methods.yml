@@ -1,0 +1,47 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Reject partial conversion that would silently clear the other dynamic family
+  ansible.proxmox.proxmox_node_network:
+    node: '{{ proxmox_node }}'
+    iface: '{{ network_test_preseeded_ifaces[0] }}'
+    cidr: 192.0.2.10/24
+  check_mode: '{{ item }}'
+  loop: [false, true]
+  register: network_dynamic_partial
+  ignore_errors: true
+- name: Require every partial conversion to be rejected before writes
+  ansible.builtin.assert:
+    that:
+      - item is failed
+      - item is not changed
+      - "'omitted DHCP/SLAAC' in item.msg"
+  loop: '{{ network_dynamic_partial.results }}'
+- name: Exercise explicit static conversion empty values and address resets
+  ansible.builtin.include_tasks: scenario.yml
+  loop:
+    - parameters:
+        iface: '{{ network_test_preseeded_ifaces[0] }}'
+        cidr: 192.0.2.10/24
+        cidr6: fd53:7c9e:47::10/64
+      expected:
+        method: static
+        method6: static
+        cidr: 192.0.2.10/24
+        cidr6: fd53:7c9e:47::10/64
+    - parameters:
+        iface: '{{ network_test_preseeded_ifaces[1] }}'
+        cidr: ''
+        cidr6: ''
+      expected:
+        method: manual
+        method6: manual
+    - parameters:
+        iface: '{{ network_test_preseeded_ifaces[2] }}'
+        reset: [address, address6]
+      expected:
+        method: manual
+        method6: manual
+  loop_control:
+    loop_var: network_scenario

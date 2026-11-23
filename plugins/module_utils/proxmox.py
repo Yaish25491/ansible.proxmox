@@ -8,6 +8,7 @@ from __future__ import absolute_import, division, print_function
 
 __metaclass__ = type
 
+import json
 import re
 import traceback
 
@@ -171,6 +172,22 @@ def proxmox_mutually_exclusive(mutually_exclusive=None):
     return [["api_password", "api_token_id"]] + [list(group) for group in mutually_exclusive or []]
 
 
+class _ResponseSerializer:
+    """Retain response metadata while delegating proxmoxer's error decoding."""
+
+    def __init__(self, serializer):
+        self.serializer = serializer
+
+    def loads(self, response):
+        result = json.loads(response.content.decode("utf-8"))
+        if not isinstance(result, dict) or "data" not in result:
+            raise ValueError("Proxmox API returned an invalid response envelope.")
+        return result
+
+    def loads_errors(self, response):
+        return self.serializer.loads_errors(response)
+
+
 class ProxmoxClient:
     """Validate connection parameters and lazily construct a proxmoxer client."""
 
@@ -190,6 +207,18 @@ class ProxmoxClient:
     def mark_changed(self):
         """Remember a completed mutation for subsequent failure results."""
         self._changed = True
+
+    def get_response(self, path, **parameters):
+        """GET data and envelope metadata using the existing authenticated session.
+
+        Proxmoxer 2.3 discards response attributes such as pending changes. A
+        derived resource has its own store, so replacing its serializer leaves
+        ordinary calls, authentication, TLS and error handling unchanged.
+        Call through ProxmoxBase.call_api for structured failure handling.
+        """
+        resource = self.api(path)
+        resource._store["serializer"] = _ResponseSerializer(resource._store["serializer"])
+        return resource.get(**parameters)
 
     def fail_request(self, operation, exception=None, parameters=None, **details):
         """Report a request or validation failure, preserving completed mutations.

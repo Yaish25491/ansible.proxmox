@@ -1,0 +1,68 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Exercise every staged Linux configuration capability
+  block:
+    - name: Verify explicit DHCP and SLAAC conversions without clearing an omitted family
+      ansible.builtin.include_tasks: dynamic_methods.yml
+    - name: Prepare owned Ethernet bond VLAN alias and generic configurations
+      ansible.builtin.include_tasks: fixture.yml
+      loop: >-
+        {{ network_test_selected_fixtures | rejectattr('iface', 'equalto', network_test_bridge)
+           | rejectattr('type', 'in', ['OVSBridge', 'OVSBond', 'OVSIntPort'])
+           | rejectattr('iface', 'in', network_test_preseeded_ifaces) | list }}
+      loop_control:
+        loop_var: network_fixture
+        label: '{{ network_fixture.iface }}'
+    - name: Verify prepared synthetic Ethernet fixtures
+      ansible.builtin.include_tasks: prerequisites.yml
+    - name: Verify Linux reconciliation dependencies and empty values
+      ansible.builtin.include_tasks: updates.yml
+    - name: Verify Ethernet configuration and comment aliases
+      ansible.builtin.include_tasks: ethernet.yml
+      loop: '{{ network_test_spare_initial.results }}'
+      loop_control:
+        loop_var: network_spare
+    - name: Verify native addressing VRF forwarding gateways and bond settings
+      ansible.builtin.include_tasks: native_settings.yml
+  rescue:
+    - name: Retain the Linux failure while continuing independent groups
+      ansible.builtin.set_fact:
+        network_test_unverified: >-
+          {{ network_test_unverified + [{"group": "Linux", "message": ansible_failed_result.msg | default("Linux scenario failed")}] }}
+- name: Verify all type filters and wrong or missing interface selections
+  ansible.builtin.include_tasks: information.yml
+- name: Exercise every staged OVS configuration capability
+  block:
+    - name: Prepare owned OVS bridge internal-port and bond configurations
+      ansible.builtin.include_tasks: fixture.yml
+      loop: '{{ network_test_selected_fixtures | selectattr("type", "in", ["OVSBridge", "OVSIntPort", "OVSBond"]) | list }}'
+      loop_control:
+        loop_var: network_fixture
+        label: '{{ network_fixture.iface }}'
+    - name: Record populated OVS fixture readiness
+      ansible.builtin.set_fact:
+        network_test_ovs_ready: true
+    - name: Verify populated OVS and aggregate filters
+      ansible.builtin.include_tasks: information.yml
+    - name: Verify native preflight rejections
+      ansible.builtin.include_tasks: native_errors.yml
+    - name: Verify OVS options tags bonds and resets
+      ansible.builtin.include_tasks: ovs_settings.yml
+    - name: Verify synthetic OVS port conversion and detachment
+      ansible.builtin.include_tasks: ovs_port.yml
+  rescue:
+    - name: Retain the OVS failure without counting that group as passed
+      ansible.builtin.set_fact:
+        network_test_unverified: >-
+          {{ network_test_unverified + [{"group": "OVS", "message": ansible_failed_result.msg | default("OVS scenario failed")}] }}
+- name: Require every staged capability group to have completed before kernel reloads
+  ansible.builtin.assert:
+    that:
+      - network_test_unverified | length == 0
+    fail_msg: '{{ network_test_unverified | to_nice_json }}'
+- name: Exercise node-wide apply and discard
+  ansible.builtin.include_tasks: node_actions.yml
+- name: Exercise populated generated SDN vnet and fabric observations
+  ansible.builtin.include_tasks: sdn.yml

@@ -1,0 +1,66 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Retain ownership if native OVS detachment drops the synthetic port comment
+  ansible.builtin.set_fact:
+    network_test_comment_resets: '{{ (network_test_comment_resets + [network_test_spare_nics[0]]) | unique | list }}'
+- name: Attach a owned synthetic NIC to the owned OVS bridge
+  ansible.proxmox.proxmox_node_network:
+    node: '{{ proxmox_node }}'
+    iface: '{{ network_test_ovs_bridge }}'
+    ovs_ports:
+      - '{{ network_test_ovs_internal }}'
+      - '{{ network_test_ovs_bond }}'
+      - '{{ network_test_spare_nics[0] }}'
+  register: network_ovs_attached
+- name: Exercise a native OVS physical port
+  ansible.builtin.include_tasks: scenario.yml
+  loop:
+    - parameters:
+        iface: '{{ network_test_spare_nics[0] }}'
+        type: OVSPort
+        ovs_tag: 42
+      expected:
+        type: OVSPort
+        ovs_tag: 42
+        ovs_bridge: '{{ network_test_ovs_bridge }}'
+    - parameters:
+        iface: '{{ network_test_spare_nics[0] }}'
+        reset:
+          - ovs_tag
+      missing:
+        - ovs_tag
+  loop_control:
+    loop_var: network_scenario
+- name: Query populated native OVS physical-port filters in both modes
+  ansible.proxmox.proxmox_node_network_info:
+    node: '{{ proxmox_node }}'
+    type: OVSPort
+  check_mode: '{{ item }}'
+  loop: [false, true]
+  register: network_ovs_port_filter
+- name: Require the converted owned port in every filtered read
+  ansible.builtin.assert:
+    that:
+      - item is not changed
+      - network_test_spare_nics[0] in item.interfaces | map(attribute='iface') | list
+      - item.interfaces | rejectattr('type', 'equalto', 'OVSPort') | list | length == 0
+  loop: '{{ network_ovs_port_filter.results }}'
+- name: Detach the owned OVS port before removal
+  ansible.proxmox.proxmox_node_network:
+    node: '{{ proxmox_node }}'
+    iface: '{{ network_test_ovs_bridge }}'
+    ovs_ports:
+      - '{{ network_test_ovs_internal }}'
+      - '{{ network_test_ovs_bond }}'
+  register: network_ovs_detached
+- name: Independently verify native OVS detachment
+  ansible.proxmox.proxmox_node_network_info:
+    node: '{{ proxmox_node }}'
+    iface: '{{ network_test_spare_nics[0] }}'
+  register: network_ovs_detached_info
+- name: Require detachment and native Ethernet configuration
+  ansible.builtin.assert:
+    that:
+      - network_ovs_detached_info.interfaces[0].type == 'eth'

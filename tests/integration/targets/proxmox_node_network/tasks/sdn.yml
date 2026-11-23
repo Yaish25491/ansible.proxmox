@@ -1,0 +1,181 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Read running fabric names before preparing generated fixtures
+  ansible.proxmox.proxmox_node_network_info:
+    node: '{{ proxmox_node }}'
+    type: fabric
+  register: network_sdn_fabrics_before
+- name: Acquire the clean disposable single-node SDN cluster
+  proxmox_node_network_sdn_fixture:
+    operation: acquire
+  register: network_sdn_lock
+  no_log: true
+- name: Verify populated SDN observations with exclusively owned fixtures
+  block:
+    - name: Prepare owned zone vnet fabric and fabric-node resources
+      proxmox_node_network_sdn_fixture:
+        operation: present
+        resource: '{{ item }}'
+        lock_token: '{{ network_sdn_lock.lock_token }}'
+      loop: [zone, vnet, fabric, fabric_node]
+      register: network_sdn_prepared
+      no_log: true
+    - name: Track activation before attempting it for failure-safe cleanup
+      ansible.builtin.set_fact:
+        network_sdn_activation_attempted: true
+    - name: Activate only the locked owned SDN changes
+      proxmox_node_network_sdn_fixture:
+        operation: activate
+        lock_token: '{{ network_sdn_lock.lock_token }}'
+      no_log: true
+    - name: Independently read populated vnet and fabric filters in both modes
+      ansible.proxmox.proxmox_node_network_info:
+        node: '{{ proxmox_node }}'
+        type: '{{ network_sdn_case.0 }}'
+      check_mode: '{{ network_sdn_case.1 }}'
+      loop: '{{ ["vnet", "fabric"] | product([false, true]) | list }}'
+      loop_control:
+        loop_var: network_sdn_case
+      register: network_sdn_observed
+    - name: Require the owned vnet and a newly populated fabric in every mode
+      ansible.builtin.assert:
+        that:
+          - network_sdn_result is not changed
+          - network_sdn_result.interfaces | rejectattr('type', 'equalto', network_sdn_result.network_sdn_case.0) | list | length == 0
+          - network_sdn_result.network_sdn_case.0 != 'vnet' or
+            network_test_sdn_vnet in network_sdn_result.interfaces | map(attribute='iface') | list
+          - network_sdn_result.network_sdn_case.0 != 'fabric' or
+            network_test_sdn_fabric in network_sdn_result.interfaces | map(attribute='iface') | list
+      loop: '{{ network_sdn_observed.results }}'
+      loop_control:
+        loop_var: network_sdn_result
+    - name: Compare complete observations between normal and check mode
+      ansible.builtin.assert:
+        that:
+          - network_sdn_observed.results[0].interfaces | sort(attribute='iface') == network_sdn_observed.results[1].interfaces | sort(attribute='iface')
+          - network_sdn_observed.results[2].interfaces | sort(attribute='iface') == network_sdn_observed.results[3].interfaces | sort(attribute='iface')
+    - name: Select every newly observed generated interface through its native filter
+      ansible.builtin.include_tasks: sdn_selected.yml
+      loop: '{{ network_sdn_observed.results[0].interfaces + network_sdn_observed.results[2].interfaces }}'
+      loop_control:
+        loop_var: network_sdn_interface
+      when: >-
+        network_sdn_interface.iface == network_test_sdn_vnet or
+        (network_sdn_interface.type == 'fabric' and network_sdn_interface.iface not in
+         network_sdn_fabrics_before.interfaces | map(attribute='iface') | list)
+    - name: Verify aggregate filters with populated generated fixtures
+      ansible.proxmox.proxmox_node_network_info:
+        node: '{{ proxmox_node }}'
+        type: '{{ item }}'
+      loop: [any_bridge, any_local_bridge, include_sdn]
+      register: network_sdn_aggregate
+    - name: Require native local and SDN aggregate distinctions
+      ansible.builtin.assert:
+        that:
+          - network_test_sdn_vnet in network_sdn_aggregate.results[0].interfaces | map(attribute='iface') | list
+          - network_test_sdn_vnet not in network_sdn_aggregate.results[1].interfaces | map(attribute='iface') | list
+          - network_test_sdn_vnet in network_sdn_aggregate.results[2].interfaces | map(attribute='iface') | list
+    - name: Verify local reconciliation still works with populated SDN discovery
+      ansible.proxmox.proxmox_node_network:
+        node: '{{ proxmox_node }}'
+        iface: '{{ network_test_bridge }}'
+        comments: '{{ network_test_marker }}'
+      check_mode: '{{ item }}'
+      loop: [false, true]
+      register: network_local_with_sdn
+    - name: Require local no-ops in both modes
+      ansible.builtin.assert:
+        that:
+          - network_local_with_sdn.results | selectattr('changed', 'equalto', true) | list | length == 0
+    - name: Independently inspect generated guest kernel addresses
+      ansible.builtin.command:
+        argv: [ip, -json, address, show]
+      register: network_sdn_kernel
+      changed_when: false
+    - name: Verify the owned vnet and the OpenFabric dummy link and address
+      ansible.builtin.assert:
+        that:
+          - network_test_sdn_vnet in network_sdn_kernel_records | map(attribute='ifname') | list
+          - network_sdn_dummy | length == 1
+          - network_sdn_dummy[0].addr_info | selectattr('local', 'equalto', '198.18.47.1') | list | length == 1
+      vars:
+        network_sdn_kernel_records: '{{ network_sdn_kernel.stdout | from_json }}'
+        # The native fabric entry uses its logical ID; OpenFabric creates a dummy_ID kernel link.
+        network_sdn_dummy: '{{ network_sdn_kernel_records | selectattr("ifname", "equalto", "dummy_" ~ network_test_sdn_fabric) | list }}'
+    - name: Reject claiming generated SDN interfaces as local configuration in both modes
+      ansible.proxmox.proxmox_node_network:
+        node: '{{ proxmox_node }}'
+        iface: '{{ network_generated_case.0.iface }}'
+        type: unknown
+        state: '{{ network_generated_case.2 }}'
+        comments: '{{ network_test_marker }}'
+      check_mode: '{{ network_generated_case.1 }}'
+      loop: >-
+        {{ (network_sdn_observed.results[0].interfaces + network_sdn_observed.results[2].interfaces)
+           | product([false, true], ["present", "absent"]) | list }}
+      loop_control:
+        loop_var: network_generated_case
+      register: network_generated_denied
+      ignore_errors: true
+    - name: Require every generated-resource write to be rejected without changes
+      ansible.builtin.assert:
+        that:
+          - item is failed
+          - item is not changed
+          - "'owning API' in item.msg"
+      loop: '{{ network_generated_denied.results }}'
+  always:
+    - name: Remove generated children before their owned fabric and zone
+      proxmox_node_network_sdn_fixture:
+        operation: absent
+        resource: '{{ item }}'
+        lock_token: '{{ network_sdn_lock.lock_token }}'
+      loop: [fabric_node, fabric, vnet, zone]
+      register: network_sdn_removed
+      ignore_errors: true
+      no_log: true
+    - name: Apply removal only when every owned SDN resource was removed
+      proxmox_node_network_sdn_fixture:
+        operation: activate
+        lock_token: '{{ network_sdn_lock.lock_token }}'
+      when:
+        - network_sdn_activation_attempted | default(false)
+        - network_sdn_removed.results | selectattr('failed', 'defined') | selectattr('failed') | list | length == 0
+      register: network_sdn_removal_applied
+      ignore_errors: true
+      no_log: true
+    - name: Release only this invocation's native SDN lock
+      proxmox_node_network_sdn_fixture:
+        operation: release
+        lock_token: '{{ network_sdn_lock.lock_token }}'
+      register: network_sdn_released
+      ignore_errors: true
+      no_log: true
+    - name: Independently inspect generated interfaces after cleanup
+      ansible.proxmox.proxmox_node_network_info:
+        node: '{{ proxmox_node }}'
+        type: '{{ item }}'
+      loop: [vnet, fabric]
+      register: network_sdn_after_cleanup
+      ignore_errors: true
+    - name: Require complete SDN cleanup and lock release
+      ansible.builtin.assert:
+        that:
+          - network_sdn_removed.results | selectattr('failed', 'defined') | selectattr('failed') | list | length == 0
+          - network_sdn_removal_applied is not failed
+          - network_sdn_released is succeeded
+          - network_sdn_after_cleanup is succeeded
+          - network_test_sdn_vnet not in network_sdn_after_cleanup.results[0].interfaces | map(attribute='iface') | list
+          - network_sdn_after_cleanup.results[1].interfaces | sort(attribute='iface') == network_sdn_fabrics_before.interfaces | sort(attribute='iface')
+    - name: Independently inspect kernel links after generated fixture removal
+      ansible.builtin.command:
+        argv: [ip, -json, link, show]
+      register: network_sdn_kernel_after
+      changed_when: false
+    - name: Require removal of the owned vnet and OpenFabric dummy link
+      ansible.builtin.assert:
+        that:
+          - ([network_test_sdn_vnet, 'dummy_' ~ network_test_sdn_fabric])
+            | intersect(network_sdn_kernel_after.stdout | from_json | map(attribute='ifname') | list) | length == 0

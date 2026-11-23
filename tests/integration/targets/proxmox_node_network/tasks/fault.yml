@@ -1,0 +1,38 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Restore a known owned baseline before this fault
+  ansible.proxmox.proxmox_node_network:
+    node: '{{ proxmox_node }}'
+    iface: '{{ network_test_bridge }}'
+    comments: '{{ network_test_marker }}'
+- name: Independently read configuration before injection
+  ansible.proxmox.proxmox_node_network_info:
+    node: '{{ proxmox_node }}'
+    iface: '{{ network_test_bridge }}'
+  register: network_fault_before
+- name: Inject the bounded failure without forwarding a reload or deletion
+  proxmox_node_network_fault_fixture:
+    node: '{{ proxmox_node }}'
+    iface: '{{ network_test_bridge }}'
+    owned_ifaces: '{{ network_test_owned }}'
+    marker: '{{ network_test_marker }}'
+    fault: '{{ network_fault_case.fault }}'
+  register: network_fault_result
+  ignore_errors: true
+- name: Independently read actual state after injection
+  ansible.proxmox.proxmox_node_network_info:
+    node: '{{ proxmox_node }}'
+    iface: '{{ network_test_bridge }}'
+  register: network_fault_after
+- name: Verify structured failure changed status and actual persistence
+  ansible.builtin.assert:
+    that:
+      - network_fault_result is failed
+      - network_fault_result.changed == network_fault_case.changed
+      - network_fault_case.message in network_fault_result.msg
+      - network_fault_after.interfaces | length == 1
+      - network_fault_after.interfaces[0].comments | trim == network_test_marker ~ (' updated' if network_fault_case.written | default(false) else '')
+      - network_fault_case.written | default(false) or network_fault_before.interfaces == network_fault_after.interfaces
+      - network_fault_case.written | default(false) or network_fault_before.changes == network_fault_after.changes

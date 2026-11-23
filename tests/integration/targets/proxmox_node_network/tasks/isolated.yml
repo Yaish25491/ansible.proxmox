@@ -1,0 +1,127 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Reconcile only the prepared isolated bridge and verify each result
+  ansible.builtin.include_tasks: scenario.yml
+  loop:
+    - parameters:
+        iface: '{{ network_test_bridge }}'
+        bridge_vids: '42;100-102;200'
+      expected:
+        bridge_vids: '42 100-102 200'
+    - parameters:
+        iface: '{{ network_test_bridge }}'
+        bridge_vids: '200 102 100-101 42'
+      changed: false
+      expected:
+        bridge_vids: '42 100-102 200'
+    - parameters:
+        iface: '{{ network_test_bridge }}'
+        reset: [bridge_vids]
+      expected:
+        bridge_vids: '2-4094'
+    - parameters:
+        iface: '{{ network_test_bridge }}'
+        netmask: '25'
+        netmask6: 80
+      expected:
+        cidr: 192.0.2.1/25
+        cidr6: fd53:7c9e:47::1/80
+    - parameters:
+        iface: '{{ network_test_bridge }}'
+        address: 192.0.2.1
+        netmask: 255.255.255.0
+        address6: fd53:7c9e:47::1
+        netmask6: 64
+      expected:
+        cidr: 192.0.2.1/24
+        cidr6: fd53:7c9e:47::1/64
+    - parameters:
+        iface: '{{ network_test_bridge }}'
+        comments: '{{ network_test_marker }} updated'
+      expected:
+        comments: '{{ network_test_marker }} updated'
+        cidr: 192.0.2.1/24
+        cidr6: fd53:7c9e:47::1/64
+    - parameters:
+        iface: '{{ network_test_bridge }}'
+        mtu: 1400
+        autostart: true
+      expected:
+        mtu: 1400
+        autostart: 1
+    - parameters:
+        iface: '{{ network_test_bridge }}'
+        reset: [mtu]
+        autostart: false
+      expected:
+        autostart: 0
+      missing: [mtu]
+    - parameters:
+        iface: '{{ network_test_bridge }}'
+        cidr6: ''
+        bridge_vlan_aware: false
+      expected:
+        cidr: 192.0.2.1/24
+        bridge_ports: ''
+      missing: [cidr6, address6, netmask6, bridge_vlan_aware, bridge_vids]
+    - parameters:
+        iface: '{{ network_test_bridge }}'
+        cidr6: fd53:7c9e:47::1/64
+        bridge_vlan_aware: true
+      expected:
+        cidr6: fd53:7c9e:47::1/64
+        bridge_vlan_aware: 1
+    - parameters:
+        iface: '{{ network_test_bridge }}'
+        cidr: ''
+      expected:
+        cidr6: fd53:7c9e:47::1/64
+      missing: [cidr, address, netmask]
+    - parameters:
+        iface: '{{ network_test_bridge }}'
+        cidr: 192.0.2.1/24
+      expected:
+        cidr: 192.0.2.1/24
+    - parameters:
+        iface: '{{ network_test_bridge }}'
+        comments6: '{{ network_test_marker }}'
+      expected:
+        comments: '{{ network_test_marker }}'
+    - parameters:
+        iface: '{{ network_test_bridge }}'
+        reset: [comments]
+      missing: [comments]
+    - parameters:
+        iface: '{{ network_test_bridge }}'
+        comments: '{{ network_test_marker }}'
+      expected:
+        comments: '{{ network_test_marker }}'
+  loop_control:
+    loop_var: network_scenario
+- name: Delete the isolated bridge and repeat
+  ansible.proxmox.proxmox_node_network:
+    node: '{{ proxmox_node }}'
+    iface: '{{ network_test_bridge }}'
+    state: absent
+    type: eth
+    mtu: 1279
+  loop: [first, repeat]
+  register: network_isolated_deleted
+- name: Independently verify actual deletion
+  ansible.proxmox.proxmox_node_network_info:
+    node: '{{ proxmox_node }}'
+    iface: '{{ network_test_bridge }}'
+  register: network_isolated_absent
+- name: Require deletion and its repeated no-op
+  ansible.builtin.assert:
+    that:
+      - network_isolated_deleted.results[0] is changed
+      - network_isolated_deleted.results[1] is not changed
+      - network_isolated_absent.interfaces == []
+- name: Recreate the bridge and verify creation predictions and repeated no-ops
+  ansible.builtin.include_tasks: fixture.yml
+  loop: '{{ network_test_selected_fixtures | selectattr("iface", "equalto", network_test_bridge) | list }}'
+  loop_control:
+    loop_var: network_fixture

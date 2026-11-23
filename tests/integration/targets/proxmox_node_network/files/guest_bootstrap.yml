@@ -1,0 +1,373 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Prepare only the newly created guest and run the paired integration target
+  hosts: all
+  gather_facts: true
+  vars:
+    guest_collection: /root/ansible-net-fixture/ansible_collections/ansible/proxmox
+    guest_test_vrf: vrfansnet
+    guest_dummy_nics: [enansnet0, enansnet1, enansnet2, enansnet3]
+  tasks:
+    - name: Install the isolated test platform
+      tags: [install]
+      block:
+        - name: Give the guest hostname a non-loopback address required by pmxcfs
+          ansible.builtin.lineinfile:
+            path: /etc/hosts
+            regexp: '^10\.0\.2\.15 '
+            line: '10.0.2.15 {{ ansible_facts.hostname }}.test.invalid {{ ansible_facts.hostname }}'
+        - name: Remove cloud-init localhost mapping for the guest hostname
+          ansible.builtin.lineinfile:
+            path: /etc/hosts
+            regexp: '^127\.0\.1\.1 '
+            state: absent
+        - name: Download the official Proxmox archive key using HTTPS
+          ansible.builtin.get_url:
+            url: https://enterprise.proxmox.com/debian/proxmox-archive-keyring-trixie.gpg
+            dest: /usr/share/keyrings/proxmox-archive-keyring.gpg
+            mode: '0644'
+        - name: Configure the signed Proxmox repository only inside the guest
+          ansible.builtin.copy:
+            dest: /etc/apt/sources.list.d/pve.sources
+            mode: '0644'
+            content: |
+              Types: deb
+              URIs: https://download.proxmox.com/debian/pve
+              Suites: trixie
+              Components: pve-no-subscription
+              Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg
+        - name: Point GRUB at the new guest's explicitly created SCSI boot disk
+          ansible.builtin.debconf:
+            name: grub-pc
+            question: '{{ item.question }}'
+            vtype: '{{ item.vtype }}'
+            value: '{{ item.value }}'
+          loop:
+            - question: grub-pc/install_devices
+              vtype: multiselect
+              value: /dev/sda
+            - question: grub-pc/install_devices_empty
+              vtype: boolean
+              value: 'false'
+        - name: Install the test platform and supported network backends
+          ansible.builtin.apt:
+            update_cache: true
+            name:
+              - proxmox-default-kernel
+              - proxmox-ve
+              - openvswitch-switch
+              - frr-pythontools
+              - python3-proxmoxer
+              - python3-requests
+              - isc-dhcp-client
+            state: present
+          environment:
+            DEBIAN_FRONTEND: noninteractive
+        - name: Keep cloud-init from replacing the guest test network
+          ansible.builtin.copy:
+            dest: /etc/cloud/cloud.cfg.d/99-ansible-network.cfg
+            mode: '0644'
+            content: 'network: {config: disabled}
+'
+        - name: Initialize the owned network include files before their first boot
+          ansible.builtin.copy:
+            dest: '/etc/network/interfaces.d/{{ item }}'
+            content: ''
+            force: false
+            mode: '0644'
+          loop: [ansible-network-vrf, sdn]
+        - name: Remember the new guest's management interface independently of its routing state
+          ansible.builtin.copy:
+            dest: /root/ansible-net-fixture/network.yml
+            mode: '0600'
+            content: '{{ {"guest_management_iface": ansible_facts.default_ipv4.interface} | to_nice_yaml }}'
+        - name: Read the owned guest network identity
+          ansible.builtin.include_vars: &guest_network_identity
+            file: /root/ansible-net-fixture/network.yml
+        - name: Configure guest-only management and two protected baseline bridges
+          ansible.builtin.copy: &guest_network_config
+            dest: /etc/network/interfaces
+            mode: '0644'
+            content: |
+              auto lo
+              iface lo inet loopback
+
+              source /etc/network/interfaces.d/ansible-network-vrf
+              source /etc/network/interfaces.d/sdn
+
+              auto {{ guest_management_iface }}
+              iface {{ guest_management_iface }} inet dhcp
+
+              auto vmbr0
+              iface vmbr0 inet manual
+                bridge-ports none
+                bridge-stp off
+                bridge-fd 0
+
+              auto vmbr1
+              iface vmbr1 inet manual
+                bridge-ports none
+                bridge-stp off
+                bridge-fd 0
+        - name: Remove only the owned guest installer's older pending configuration
+          ansible.builtin.file: &guest_pending_network
+            path: /etc/network/interfaces.new
+            state: absent
+        - name: Disable the guest's previous network manager for the next boot
+          ansible.builtin.systemd_service: &guest_networkd
+            name: '{{ item }}'
+            enabled: false
+            masked: true
+          loop: &guest_networkd_units [systemd-networkd.socket, systemd-networkd.service]
+        - name: Enable guest ifupdown2 for the next boot
+          ansible.builtin.systemd_service:
+            name: networking
+            enabled: true
+        - name: Disable cloud-init after the owned guest configuration is prepared
+          ansible.builtin.file:
+            path: /etc/cloud/cloud-init.disabled
+            state: touch
+            access_time: preserve
+            modification_time: preserve
+            mode: '0600'
+    - name: Test every capability inside the new guest
+      tags: [tests]
+      environment:
+        PYTHONPATH: /opt/ansible-net/uv
+        UV_PYTHON_INSTALL_DIR: /opt/ansible-net/python
+      block:
+        - name: Read the prepared management interface before restoring guest networking
+          ansible.builtin.include_vars: *guest_network_identity
+        - name: Reassert the owned baseline after the installer's boot-time network commit
+          ansible.builtin.copy: *guest_network_config
+        - name: Remove installer-owned pending changes before the actual test begins
+          ansible.builtin.file: *guest_pending_network
+        - name: Stop the old guest network manager before applying the owned baseline
+          ansible.builtin.systemd_service:
+            <<: *guest_networkd
+            state: stopped
+          loop: *guest_networkd_units
+        - name: Apply the guest management and protected baseline bridges before testing
+          ansible.builtin.systemd_service:
+            name: networking
+            enabled: true
+            state: restarted
+        - name: Independently inspect the prepared guest links and management address
+          ansible.builtin.command:
+            argv: [ip, -json, address, show]
+          register: guest_baseline_network
+          changed_when: false
+        - name: Require real baseline bridges and restored guest management networking
+          ansible.builtin.assert:
+            that:
+              - ([guest_management_iface, 'vmbr0', 'vmbr1']) | difference(guest_baseline_records | map(attribute='ifname') | list) | length == 0
+              - guest_management_link.addr_info | selectattr('local', 'equalto', '10.0.2.15') | list | length == 1
+          vars:
+            guest_baseline_records: '{{ guest_baseline_network.stdout | from_json }}'
+            guest_management_link: '{{ guest_baseline_records | selectattr("ifname", "equalto", guest_management_iface) | first }}'
+        - name: Ensure the guest hostname still resolves to its own management address
+          ansible.builtin.lineinfile:
+            path: /etc/hosts
+            regexp: '^10\.0\.2\.15 '
+            line: '10.0.2.15 {{ ansible_facts.hostname }}.test.invalid {{ ansible_facts.hostname }}'
+          register: guest_hostname_address
+        - name: Remove a cloud-generated loopback hostname mapping inside the guest
+          ansible.builtin.lineinfile:
+            path: /etc/hosts
+            regexp: '^127\.0\.1\.1 '
+            state: absent
+          register: guest_hostname_loopback
+        - name: Recover guest services if cloud-init changed its hostname mapping
+          ansible.builtin.systemd_service:
+            name: '{{ item }}'
+            state: restarted
+          loop: [pve-cluster, pvedaemon, pveproxy]
+          when: guest_hostname_address is changed or guest_hostname_loopback is changed
+        - name: Read the originating controller version selection
+          ansible.builtin.include_vars:
+            file: /root/ansible-net-fixture/controller.json
+        - name: Install guest-only runtime preparation dependencies
+          ansible.builtin.apt:
+            name: [python3-pip, git]
+            state: present
+        - name: Install the native Python installer only in the owned guest prefix
+          ansible.builtin.command:
+            argv: [/usr/bin/python3, -m, pip, install, --target, /opt/ansible-net/uv, uv==0.9.13]
+            creates: /opt/ansible-net/uv/uv
+        - name: Install the controller Python family without replacing the guest system Python
+          ansible.builtin.command:
+            argv: [/usr/bin/python3, -m, uv, python, install, '{{ guest_python_version }}']
+          register: guest_python_installed
+          changed_when: "'Installed' in guest_python_installed.stderr"
+        - name: Locate the isolated native Python executable
+          ansible.builtin.command:
+            argv: [/usr/bin/python3, -m, uv, python, find, --managed-python, '{{ guest_python_version }}']
+          register: guest_python_executable
+          changed_when: false
+        - name: Install the exact originating Ansible-core and API dependencies
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/python3
+              - -m
+              - uv
+              - pip
+              - install
+              - --system
+              - --break-system-packages
+              - --python
+              - '{{ guest_python_executable.stdout }}'
+              - '{{ guest_core_requirement }}'
+              - proxmoxer==2.3.0
+              - requests
+          register: guest_core_installed
+          changed_when: "'Installed' in guest_core_installed.stderr"
+        - name: Mark this freshly prepared guest for the internal exercise target
+          ansible.builtin.copy:
+            dest: /run/ansible-network-guest
+            content: '{{ ansible_facts.hostname }}'
+            mode: '0600'
+
+        - name: Wait for the guest API after its Proxmox-kernel boot
+          ansible.builtin.wait_for:
+            host: 127.0.0.1
+            port: 8006
+            timeout: 180
+        - name: Record the real guest API version
+          ansible.builtin.command:
+            argv: [pveversion]
+          register: guest_pve_version
+          changed_when: false
+        - name: Record the actual integration runner version
+          ansible.builtin.command:
+            argv: ['{{ guest_python_executable.stdout | dirname }}/ansible-test', --version]
+          register: guest_ansible_version
+          changed_when: false
+        - name: Report the tested guest and controller versions
+          ansible.builtin.debug:
+            msg:
+              - '{{ guest_pve_version.stdout }}'
+              - '{{ guest_ansible_version.stdout }}'
+              - 'Python {{ guest_python_version }}'
+        - name: Create a guest-local token without importing the hosting credentials
+          ansible.builtin.command:
+            argv: [pveum, user, token, add, root@pam, ansible-network, --privsep, '0', --output-format, json]
+          register: guest_token
+          changed_when: true
+          no_log: true
+        - name: Write private guest-only integration configuration
+          ansible.builtin.copy:
+            dest: '{{ guest_collection }}/tests/integration/integration_config.yml'
+            mode: '0600'
+            content: >-
+              {{ {"proxmox_api_host": "127.0.0.1", "proxmox_api_user": "root@pam",
+                  "proxmox_api_token_id": "ansible-network", "proxmox_api_token_secret": (guest_token.stdout | from_json).value,
+                  "proxmox_validate_certs": false, "proxmox_node": ansible_facts.hostname,
+                  "network_test_in_guest": true, "network_test_full_coverage": true,
+                  "network_test_allow_reload": true, "network_test_runtime_nics": guest_dummy_nics, "network_test_vrf": guest_test_vrf} | to_nice_yaml }}
+          no_log: true
+        - name: Read existing guest devices before claiming dummy identifiers
+          ansible.builtin.command:
+            argv: [ip, -json, link, show]
+          register: guest_devices
+          changed_when: false
+        - name: Require every dummy identifier to be unused
+          ansible.builtin.assert:
+            that:
+              - (guest_devices.stdout | from_json | map(attribute='ifname') | list) | intersect(guest_dummy_nics + [guest_test_vrf]) | length == 0
+        - name: Create owned dummy NICs entirely inside the test guest
+          ansible.builtin.command:
+            argv: [ip, link, add, '{{ item }}', type, dummy]
+          loop: '{{ guest_dummy_nics }}'
+          changed_when: true
+        - name: Include only the owned VRF and generated SDN configuration files
+          ansible.builtin.lineinfile:
+            path: /etc/network/interfaces
+            line: 'source /etc/network/interfaces.d/{{ item }}'
+          loop: [ansible-network-vrf, sdn]
+        - name: Prepare a real VRF configuration before testing its native reference option
+          ansible.builtin.copy:
+            dest: /etc/network/interfaces.d/ansible-network-vrf
+            mode: '0644'
+            content: |
+              auto {{ guest_test_vrf }}
+              iface {{ guest_test_vrf }} inet manual
+                vrf-table 4747
+        - name: Create only the newly configured guest VRF through ifupdown2
+          ansible.builtin.command:
+            argv: [ifup, '{{ guest_test_vrf }}']
+          changed_when: true
+        - name: Require the prepared guest networking service to be active
+          ansible.builtin.systemd_service:
+            name: networking
+            state: started
+        - name: Run the complete action and information integration target
+          ansible.builtin.command:
+            argv: ['{{ guest_python_executable.stdout | dirname }}/ansible-test', integration, proxmox_node_network, --local,
+                   --python, '{{ guest_python_version }}']
+            chdir: '{{ guest_collection }}'
+          environment:
+            ANSIBLE_COLLECTIONS_PATH: /root/ansible-net-fixture
+            ANSIBLE_NOCOLOR: '1'
+            PYTHONPATH: ''
+            PATH: '{{ guest_python_executable.stdout | dirname }}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+          register: guest_suite
+          changed_when: true
+          failed_when: false
+        - name: Save the complete inner integration output
+          ansible.builtin.copy:
+            content: '{{ guest_suite.stdout }}
+{{ guest_suite.stderr }}'
+            dest: /root/ansible-net-fixture/integration.log
+            mode: '0600'
+        - name: Include integration output in the phase evidence
+          ansible.builtin.debug:
+            msg: '{{ guest_suite.stdout_lines + guest_suite.stderr_lines }}'
+        - name: Require the complete suite to pass
+          ansible.builtin.assert:
+            that:
+              - guest_suite.rc == 0
+      always:
+        - name: Remove all owned dummy NICs even after an integration failure
+          ansible.builtin.command:
+            argv: [ip, link, delete, '{{ item }}']
+          loop: '{{ guest_dummy_nics }}'
+          register: guest_dummy_removed
+          changed_when: guest_dummy_removed.rc == 0
+          failed_when: guest_dummy_removed.rc != 0 and 'Cannot find device' not in guest_dummy_removed.stderr
+          ignore_errors: true
+        - name: Restore the empty owned VRF include after removing the test configuration
+          ansible.builtin.copy:
+            dest: /etc/network/interfaces.d/ansible-network-vrf
+            content: ''
+            mode: '0644'
+          register: guest_vrf_include_removed
+          ignore_errors: true
+        - name: Remove the owned guest VRF after the integration scenarios
+          ansible.builtin.command:
+            argv: [ip, link, delete, '{{ guest_test_vrf }}']
+          register: guest_vrf_removed
+          changed_when: guest_vrf_removed.rc == 0
+          failed_when: guest_vrf_removed.rc != 0 and 'Cannot find device' not in guest_vrf_removed.stderr
+          ignore_errors: true
+        - name: Remove the guest-local API token
+          ansible.builtin.command:
+            argv: [pveum, user, token, remove, root@pam, ansible-network]
+          changed_when: true
+          register: guest_token_removed
+          when: guest_token is defined and guest_token.rc == 0
+          ignore_errors: true
+        - name: Independently inspect the guest devices after cleanup
+          ansible.builtin.command:
+            argv: [ip, -json, link, show]
+          register: guest_devices_after
+          changed_when: false
+        - name: Require all guest cleanup operations and device removals to succeed
+          ansible.builtin.assert:
+            that:
+              - guest_dummy_removed is not failed
+              - guest_vrf_include_removed is not failed
+              - guest_vrf_removed is not failed
+              - guest_token_removed is not failed
+              - (guest_devices_after.stdout | from_json | map(attribute='ifname') | list) | intersect(guest_dummy_nics + [guest_test_vrf]) | length == 0

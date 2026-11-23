@@ -1,0 +1,49 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Mark only the designated spare configuration before exercising it
+  ansible.proxmox.proxmox_node_network:
+    node: '{{ proxmox_node }}'
+    iface: '{{ network_spare.interfaces[0].iface }}'
+    comments: '{{ network_test_marker }}'
+  register: network_spare_marked
+- name: Exercise Ethernet addressing and clearing
+  ansible.builtin.include_tasks: scenario.yml
+  loop:
+    - parameters:
+        iface: '{{ network_spare.interfaces[0].iface }}'
+        cidr: 198.51.100.10/24
+        mtu: 1400
+        autostart: false
+      expected:
+        cidr: 198.51.100.10/24
+        mtu: 1400
+    - parameters:
+        iface: '{{ network_spare.interfaces[0].iface }}'
+        cidr: ''
+        reset:
+          - mtu
+      missing:
+        - address
+        - netmask
+        - cidr
+        - mtu
+    - parameters:
+        iface: '{{ network_spare.interfaces[0].iface }}'
+        comments6: '{{ network_test_marker }} updated'
+      expected:
+        comments: '{{ network_test_marker }} updated'
+    - parameters:
+        iface: '{{ network_spare.interfaces[0].iface }}'
+        reset:
+          - comments
+      missing:
+        - comments
+    - parameters:
+        iface: '{{ network_spare.interfaces[0].iface }}'
+        comments: '{{ network_test_marker }}'
+      expected:
+        comments: '{{ network_test_marker }}'
+  loop_control:
+    loop_var: network_scenario

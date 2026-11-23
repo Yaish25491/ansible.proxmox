@@ -1,0 +1,2 @@
+minor_changes:
+  - Shared API client - added response-envelope reads that preserve native metadata while reusing authentication, TLS and structured API errors.

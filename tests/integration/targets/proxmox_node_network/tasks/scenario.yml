@@ -1,0 +1,66 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Read the scenario baseline
+  ansible.proxmox.proxmox_node_network_info:
+    node: '{{ proxmox_node }}'
+    iface: '{{ network_scenario.parameters.iface }}'
+  register: network_scenario_before
+- name: Verify ownership before an intentional ownership-comment reset
+  ansible.builtin.assert:
+    that:
+      - network_scenario.parameters.iface in network_test_owned
+      - network_scenario_before.interfaces | length == 1
+      - network_scenario_before.interfaces[0].comments | default('') | trim in [network_test_marker, network_test_marker ~ ' updated']
+  when: "'comments' in network_scenario.parameters.get('reset', [])"
+- name: Retain cleanup ownership across this intentional comment reset
+  ansible.builtin.set_fact:
+    network_test_comment_resets: '{{ (network_test_comment_resets + [network_scenario.parameters.iface]) | unique | list }}'
+  when: "'comments' in network_scenario.parameters.get('reset', [])"
+- name: Predict reconciliation
+  ansible.proxmox.proxmox_node_network: "{{ network_scenario.parameters | combine({'node': proxmox_node}) }}"
+  register: network_scenario_prediction
+  check_mode: true
+- name: Independently read after prediction
+  ansible.proxmox.proxmox_node_network_info:
+    node: '{{ proxmox_node }}'
+    iface: '{{ network_scenario.parameters.iface }}'
+  register: network_scenario_after_prediction
+- name: Require prediction and immutability
+  ansible.builtin.assert:
+    that:
+      - network_scenario_prediction.changed == (network_scenario.changed | default(true))
+      - network_scenario_before.interfaces == network_scenario_after_prediction.interfaces
+      - network_scenario_before.changes == network_scenario_after_prediction.changes
+- name: Reconcile and repeat
+  ansible.proxmox.proxmox_node_network: "{{ network_scenario.parameters | combine({'node': proxmox_node}) }}"
+  register: network_scenario_written
+  loop:
+    - first
+    - repeat
+- name: Independently verify native reconciliation
+  ansible.proxmox.proxmox_node_network_info:
+    node: '{{ proxmox_node }}'
+    iface: '{{ network_scenario.parameters.iface }}'
+  register: network_scenario_observed
+- name: Require successful reconciliation and a repeated no-op
+  ansible.builtin.assert:
+    that:
+      - network_scenario_written.results[0].changed == (network_scenario.changed | default(true))
+      - network_scenario_written.results[1] is not changed
+- name: Verify each native value
+  ansible.builtin.assert:
+    that:
+      - network_scenario_observed.interfaces[0].get(network_expected.key, 0 if network_expected.key == 'autostart' else none)
+        | string | trim == network_expected.value | string | trim
+  loop: '{{ network_scenario.expected | default({}) | dict2items }}'
+  loop_control:
+    loop_var: network_expected
+- name: Verify each native removal
+  ansible.builtin.assert:
+    that:
+      - network_removed not in network_scenario_observed.interfaces[0]
+  loop: '{{ network_scenario.missing | default([]) }}'
+  loop_control:
+    loop_var: network_removed

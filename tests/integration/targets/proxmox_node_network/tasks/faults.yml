@@ -1,0 +1,31 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Run deterministic failure cases through the production network handler
+  ansible.builtin.include_tasks: fault.yml
+  loop:
+    - fault: reject_write
+      message: rejection before writing
+      changed: false
+    - fault: ignore_write
+      message: not persisted
+      changed: true
+    - fault: readback_error
+      message: readback failure
+      changed: true
+      written: true
+    - fault: ignore_delete
+      message: remains present
+      changed: true
+    - fault: task_failed
+      message: task failed
+      changed: true
+    - fault: task_timeout
+      message: Timed out
+      changed: true
+    - fault: invalid_task
+      message: invalid task identifier
+      changed: true
+  loop_control:
+    loop_var: network_fault_case

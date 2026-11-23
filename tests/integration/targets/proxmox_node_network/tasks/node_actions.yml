@@ -1,0 +1,224 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Require the owned guest before live reloads
+  ansible.builtin.assert:
+    that:
+      - network_test_allow_reload | bool
+      - network_test_in_guest | bool
+    fail_msg: Live reloads run only inside the owned test guest.
+- name: Remove synthetic Ethernet stanzas before applying configuration to the kernel
+  ansible.proxmox.proxmox_node_network:
+    node: '{{ proxmox_node }}'
+    iface: '{{ network_synthetic_nic }}'
+    state: absent
+  loop: '{{ network_test_spare_nics + network_test_preseeded_ifaces }}'
+  loop_control:
+    loop_var: network_synthetic_nic
+- name: Independently verify synthetic Ethernet configurations are absent before apply
+  ansible.proxmox.proxmox_node_network_info:
+    node: '{{ proxmox_node }}'
+  register: network_before_live_reload
+- name: Require removal of every synthetic Ethernet stanza
+  ansible.builtin.assert:
+    that:
+      - network_before_live_reload.interfaces | map(attribute='iface') | intersect(network_test_spare_nics + network_test_preseeded_ifaces) | length == 0
+- name: Claim only dummy NICs created by the guest preparation playbook
+  ansible.proxmox.proxmox_node_network:
+    node: '{{ proxmox_node }}'
+    iface: '{{ item }}'
+    type: eth
+    comments: '{{ network_test_marker }}'
+  loop: '{{ network_test_runtime_nics }}'
+- name: Track owned runtime configurations for cleanup
+  ansible.builtin.set_fact:
+    network_test_owned: '{{ network_test_runtime_nics + network_test_owned }}'
+- name: Configure valid Linux and OVS runtime bonds with separate owned dummy NICs
+  ansible.proxmox.proxmox_node_network:
+    node: '{{ proxmox_node }}'
+    iface: '{{ item.iface }}'
+    slaves: '{{ item.slaves | default(omit) }}'
+    ovs_bonds: '{{ item.ovs_bonds | default(omit) }}'
+    autostart: '{{ true if item.iface == network_test_bond else omit }}'
+  loop:
+    - iface: '{{ network_test_bond }}'
+      slaves: '{{ network_test_runtime_nics[:2] }}'
+    - iface: '{{ network_test_ovs_bond }}'
+      ovs_bonds: '{{ network_test_runtime_nics[2:] }}'
+- name: Enable the owned bridges for kernel verification
+  ansible.proxmox.proxmox_node_network:
+    node: '{{ proxmox_node }}'
+    iface: '{{ item }}'
+    autostart: true
+  loop: ['{{ network_test_bridge }}', '{{ network_test_ovs_bridge }}']
+- name: Set a known owned comment before apply and revert
+  ansible.proxmox.proxmox_node_network:
+    node: '{{ proxmox_node }}'
+    iface: '{{ network_test_bridge }}'
+    comments: '{{ network_test_marker }}'
+- name: Stage a real reference to the guest-owned VRF and enable forwarding
+  ansible.proxmox.proxmox_node_network:
+    node: '{{ proxmox_node }}'
+    iface: '{{ network_test_bridge }}'
+    vrf: '{{ network_test_vrf }}'
+    ip_forward: true
+    bridge_ports: ['{{ network_test_bond }}.71']
+- name: Read the owned pending diff
+  ansible.proxmox.proxmox_node_network_info:
+    node: '{{ proxmox_node }}'
+  register: network_actions_before
+- name: Require staged fixture changes
+  ansible.builtin.assert:
+    that:
+      - network_actions_before.changes | length > 0
+- name: Predict applying pending changes
+  ansible.proxmox.proxmox_node_network:
+    node: '{{ proxmox_node }}'
+    state: applied
+  register: network_apply_prediction
+  check_mode: true
+- name: Independently verify apply prediction
+  ansible.proxmox.proxmox_node_network_info:
+    node: '{{ proxmox_node }}'
+  register: network_apply_after_prediction
+- name: Require apply prediction without mutation
+  ansible.builtin.assert:
+    that:
+      - network_apply_prediction is changed
+      - network_apply_after_prediction.changes == network_actions_before.changes
+- name: Apply and repeat the owned network configuration
+  ansible.builtin.set_fact:
+    network_test_runtime_started: true
+- name: Apply the owned network configuration
+  ansible.proxmox.proxmox_node_network:
+    node: '{{ proxmox_node }}'
+    state: applied
+  register: network_applied
+- name: Repeat apply without pending changes
+  ansible.proxmox.proxmox_node_network:
+    node: '{{ proxmox_node }}'
+    state: applied
+  register: network_applied_repeat
+- name: Independently verify completion and no pending diff
+  ansible.proxmox.proxmox_node_network_info:
+    node: '{{ proxmox_node }}'
+  register: network_after_apply
+- name: Require completed reload and a repeated no-op
+  ansible.builtin.assert:
+    that:
+      - network_applied is changed
+      - network_applied.task_upid is match('^UPID:')
+      - network_applied_repeat is not changed
+      - network_after_apply.changes == ''
+- name: Inspect actual guest kernel addresses after the completed reload
+  ansible.builtin.command:
+    argv: [ip, -json, address, show]
+  register: network_kernel_addresses
+  changed_when: false
+- name: Inspect actual OVS ports after the completed reload
+  ansible.builtin.command:
+    argv: [ovs-vsctl, list-ports, '{{ network_test_ovs_bridge }}']
+  register: network_kernel_ovs_ports
+  changed_when: false
+- name: Inspect actual Linux bond members after the completed reload
+  ansible.builtin.slurp:
+    src: /sys/class/net/{{ network_test_bond }}/bonding/slaves
+  register: network_kernel_bond_slaves
+- name: Inspect actual forwarding on the owned bridge
+  ansible.builtin.slurp:
+    src: /proc/sys/net/ipv4/conf/{{ network_test_bridge }}/forwarding
+  register: network_kernel_forwarding
+- name: Require the owned links addresses and port memberships in the running kernel
+  ansible.builtin.assert:
+    that:
+      - network_kernel_bridge.master == network_test_vrf
+      - network_kernel_forwarding.content | b64decode | trim == '1'
+      - network_runtime_links | difference(network_kernel_records | map(attribute='ifname') | list) | length == 0
+      - network_kernel_bridge.addr_info | selectattr('local', 'equalto', '192.0.2.1') | selectattr('prefixlen', 'equalto', 24) | list | length == 1
+      - network_kernel_bridge.addr_info | selectattr('local', 'equalto', 'fd53:7c9e:47::1') | selectattr('prefixlen', 'equalto', 64) | list | length == 1
+      - network_kernel_ovs_ports.stdout_lines | sort == [network_test_ovs_bond, network_test_ovs_internal] | sort
+      - (network_kernel_bond_slaves.content | b64decode).split() | sort == network_test_runtime_nics[:2] | sort
+  vars:
+    network_kernel_records: '{{ network_kernel_addresses.stdout | from_json }}'
+    network_kernel_bridge: '{{ network_kernel_records | selectattr("ifname", "equalto", network_test_bridge) | first }}'
+    network_runtime_links:
+      - '{{ network_test_bridge }}'
+      - '{{ network_test_bond }}'
+      - '{{ network_test_bond }}.71'
+      - '{{ network_test_ovs_bridge }}'
+      - '{{ network_test_ovs_internal }}'
+- name: Predict explicit reload and FRR behavior
+  ansible.proxmox.proxmox_node_network:
+    node: '{{ proxmox_node }}'
+    state: applied
+    force: true
+    regenerate_frr: false
+  register: network_forced_prediction
+  check_mode: true
+- name: Exercise explicit native FRR reload flags
+  ansible.proxmox.proxmox_node_network:
+    node: '{{ proxmox_node }}'
+    state: applied
+    force: true
+    regenerate_frr: '{{ network_frr_flag }}'
+  register: network_frr
+  loop:
+    - false
+    - true
+  loop_control:
+    loop_var: network_frr_flag
+- name: Require actual reload tasks for both explicit FRR flags
+  ansible.builtin.assert:
+    that:
+      - network_forced_prediction is changed
+      - item is changed
+      - item.task_upid is match('^UPID:')
+  loop: '{{ network_frr.results }}'
+- name: Stage a reversible ownership-comment change
+  ansible.proxmox.proxmox_node_network:
+    node: '{{ proxmox_node }}'
+    iface: '{{ network_test_bridge }}'
+    comments: '{{ network_test_marker }} updated'
+  register: network_revert_staged
+- name: Read the pending comment change
+  ansible.proxmox.proxmox_node_network_info:
+    node: '{{ proxmox_node }}'
+  register: network_before_revert
+- name: Predict node-wide revert
+  ansible.proxmox.proxmox_node_network:
+    node: '{{ proxmox_node }}'
+    state: reverted
+  register: network_revert_prediction
+  check_mode: true
+- name: Independently verify revert prediction
+  ansible.proxmox.proxmox_node_network_info:
+    node: '{{ proxmox_node }}'
+  register: network_after_revert_prediction
+- name: Require revert prediction without mutation
+  ansible.builtin.assert:
+    that:
+      - network_revert_prediction is changed
+      - network_after_revert_prediction.changes == network_before_revert.changes
+- name: Discard only the exclusively owned pending test changes
+  ansible.proxmox.proxmox_node_network:
+    node: '{{ proxmox_node }}'
+    state: reverted
+  register: network_reverted
+- name: Repeat revert without pending changes
+  ansible.proxmox.proxmox_node_network:
+    node: '{{ proxmox_node }}'
+    state: reverted
+  register: network_reverted_repeat
+- name: Independently verify restored applied configuration
+  ansible.proxmox.proxmox_node_network_info:
+    node: '{{ proxmox_node }}'
+    iface: '{{ network_test_bridge }}'
+  register: network_after_revert
+- name: Require revert and a repeated no-op
+  ansible.builtin.assert:
+    that:
+      - network_reverted is changed
+      - network_reverted_repeat is not changed
+      - network_after_revert.changes == ''
+      - network_after_revert.interfaces[0].comments | trim == network_test_marker

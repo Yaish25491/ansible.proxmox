@@ -1,0 +1,40 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Prepare exercise and clean the owned network test environment
+  module_defaults:
+    group/ansible.proxmox.proxmox: &network_api
+      api_host: '{{ proxmox_api_host }}'
+      api_port: '{{ proxmox_api_port | default(8006) }}'
+      api_timeout: '{{ proxmox_api_timeout | default(60) }}'
+      api_user: '{{ proxmox_api_user | default(omit, true) }}'
+      api_otp: '{{ proxmox_api_otp | default(omit, true) }}'
+      api_token_id: '{{ proxmox_api_token_id | default(omit, true) }}'
+      api_token_secret: '{{ proxmox_api_token_secret | default(omit, true) }}'
+      validate_certs: '{{ proxmox_validate_certs | default(true) }}'
+      ca_path: '{{ proxmox_ca_path | default(omit, true) }}'
+    proxmox_node_network_fault_fixture: *network_api
+    proxmox_node_network_sdn_fixture:
+      <<: *network_api
+      node: '{{ proxmox_node }}'
+      zone: '{{ network_test_sdn_zone }}'
+      vnet: '{{ network_test_sdn_vnet }}'
+      fabric: '{{ network_test_sdn_fabric }}'
+      marker: '{{ network_test_marker }}'
+      allow_reload: '{{ network_test_allow_reload }}'
+    proxmox_node_network_guest_fixture:
+      <<: *network_api
+      node: '{{ proxmox_node }}'
+      vmid: '{{ network_test_guest_vmid }}'
+      name: '{{ network_test_guest_name }}'
+      storage: '{{ network_test_guest_storage }}'
+      media_storage: '{{ network_test_media_storage }}'
+      task_timeout: 1800
+  block:
+    - name: Prepare an isolated test guest on the configured node
+      ansible.builtin.include_tasks: environment.yml
+      when: not network_test_in_guest | bool
+    - name: Exercise the paired modules inside the owned guest
+      ansible.builtin.include_tasks: exercise.yml
+      when: network_test_in_guest | bool

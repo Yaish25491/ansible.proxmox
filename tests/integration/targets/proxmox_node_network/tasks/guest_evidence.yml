@@ -1,0 +1,34 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Collect the guest playbook log
+  proxmox_node_network_guest_fixture:
+    operation: collect
+    phase: '{{ network_guest_phase }}'
+  register: network_guest_evidence
+  retries: 3
+  delay: 5
+  until: network_guest_evidence is succeeded
+  no_log: true
+- name: Prepare the ignored evidence directory
+  ansible.builtin.file:
+    path: '{{ output_dir | dirname | dirname }}/network-guest'
+    state: directory
+    mode: '0700'
+- name: Preserve evidence outside the collection build
+  ansible.builtin.copy:
+    content: '{{ network_guest_evidence.guest.log }}'
+    dest: '{{ output_dir | dirname | dirname }}/network-guest/{{ network_test_guest_name }}-{{ network_guest_phase }}.log'
+    mode: '0600'
+  no_log: true
+- name: Report guest execution status
+  ansible.builtin.debug:
+    msg: '{{ network_guest_phase }} log saved under {{ output_dir | dirname | dirname }}/network-guest/.'
+- name: Report sanitized guest failure details in the CI log
+  ansible.builtin.debug:
+    msg: '{{ network_guest_evidence.guest.log.splitlines() }}'
+  vars:
+    network_guest_phase_status: >-
+      {{ (network_guest_install | default({})) if network_guest_phase == 'install' else (network_guest_tests | default({})) }}
+  when: network_guest_phase_status.guest.exitcode | default(1) != 0

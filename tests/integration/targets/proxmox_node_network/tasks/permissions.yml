@@ -1,0 +1,122 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Check the generated restricted identity before claiming it
+  ansible.proxmox.proxmox_user_info:
+    userid: '{{ network_test_denied_user }}'
+  register: network_denied_initial
+- name: Require the restricted identity to be unused
+  ansible.builtin.assert:
+    that:
+      - network_denied_initial.users == []
+- name: Verify permission failures with a real unprivileged API identity
+  block:
+    - name: Prepare an owned passwordless account without ACL grants
+      ansible.proxmox.proxmox_user:
+        userid: '{{ network_test_denied_user }}'
+        enable: true
+        comment: '{{ network_test_marker }}'
+    - name: Prepare an owned restricted API token
+      ansible.proxmox.proxmox_token:
+        userid: '{{ network_test_denied_user }}'
+        tokenid: denied
+        privsep: true
+        comment: '{{ network_test_marker }}'
+      register: network_denied_token
+      no_log: true
+    - name: Reject unauthorized action in both modes
+      ansible.proxmox.proxmox_node_network:
+        node: '{{ proxmox_node }}'
+        iface: '{{ network_test_bridge }}'
+        comments: '{{ network_test_marker }} updated'
+        api_user: '{{ network_test_denied_user }}'
+        api_password: '{{ omit }}'
+        api_otp: '{{ omit }}'
+        api_token_id: denied
+        api_token_secret: '{{ network_denied_token.token_secret }}'
+      check_mode: '{{ item }}'
+      loop: [false, true]
+      register: network_denied_action
+      ignore_errors: true
+      no_log: true
+    - name: Reject unauthorized information reads in both modes
+      ansible.proxmox.proxmox_node_network_info:
+        node: '{{ proxmox_node }}'
+        iface: '{{ network_test_bridge }}'
+        api_user: '{{ network_test_denied_user }}'
+        api_password: '{{ omit }}'
+        api_otp: '{{ omit }}'
+        api_token_id: denied
+        api_token_secret: '{{ network_denied_token.token_secret }}'
+      check_mode: '{{ item }}'
+      loop: [false, true]
+      register: network_denied_info
+      ignore_errors: true
+      no_log: true
+    - name: Independently read the owned bridge with the normal identity
+      ansible.proxmox.proxmox_node_network_info:
+        node: '{{ proxmox_node }}'
+        iface: '{{ network_test_bridge }}'
+      register: network_after_denial
+    - name: Require permission failures without mutation
+      ansible.builtin.assert:
+        that:
+          - network_denied_result is failed
+          - network_denied_result is not changed
+          - "'Authenticated identity lacks full Administrator' in network_denied_result.msg"
+          - network_after_denial.interfaces[0].comments | trim == network_test_marker
+      loop: '{{ range(0, 4) | list }}'
+      loop_control:
+        loop_var: network_denied_index
+      vars:
+        network_denied_result: '{{ (network_denied_action.results + network_denied_info.results)[network_denied_index] }}'
+  always:
+    - name: Check ownership before removing the restricted identity
+      ansible.proxmox.proxmox_user_info:
+        userid: '{{ network_test_denied_user }}'
+      register: network_denied_cleanup_before
+      ignore_errors: true
+    - name: Resolve permission-fixture cleanup ownership
+      ansible.builtin.set_fact:
+        network_denied_cleanup_allowed: >-
+          {{ network_denied_cleanup_before is succeeded and
+             (network_denied_cleanup_before.users | length == 0 or
+              network_denied_cleanup_before.users[0].comment | default('') | trim == network_test_marker) }}
+    - name: Remove the owned restricted token before its user
+      ansible.proxmox.proxmox_token:
+        userid: '{{ network_test_denied_user }}'
+        tokenid: denied
+        state: absent
+      register: network_denied_token_removed
+      when: network_denied_cleanup_allowed and network_denied_cleanup_before.users | length > 0
+      ignore_errors: true
+    - name: Independently verify token removal while its user still exists
+      ansible.proxmox.proxmox_token_info:
+        userid: '{{ network_test_denied_user }}'
+        tokenid: denied
+      register: network_denied_token_absent
+      when: network_denied_cleanup_allowed and network_denied_cleanup_before.users | length > 0
+      ignore_errors: true
+    - name: Remove only the owned restricted account
+      ansible.proxmox.proxmox_user:
+        userid: '{{ network_test_denied_user }}'
+        state: absent
+      register: network_denied_user_removed
+      when: network_denied_cleanup_allowed
+      ignore_errors: true
+    - name: Independently verify removal of the restricted account and its tokens
+      ansible.proxmox.proxmox_user_info:
+        userid: '{{ network_test_denied_user }}'
+      register: network_denied_cleanup_after
+      ignore_errors: true
+    - name: Require successful permission-fixture cleanup
+      ansible.builtin.assert:
+        that:
+          - network_denied_cleanup_allowed
+          - network_denied_cleanup_after is succeeded
+          - network_denied_cleanup_after.users == []
+          - network_denied_token_removed is not failed
+          - network_denied_user_removed is not failed
+          - network_denied_cleanup_before.users | length == 0 or
+            (network_denied_token_absent is succeeded and network_denied_token_absent.tokens == [])

@@ -1,0 +1,107 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Require no pre-existing pending changes before preparing fixtures
+  ansible.builtin.assert:
+    that:
+      - network_test_initial.results[0].changes | length == 0
+    fail_msg: Resolve existing pending network changes before running this target; do not run concurrent network writers.
+- name: Select the isolated bridge or the complete fixture set
+  ansible.builtin.set_fact:
+    network_test_selected_fixtures: >-
+      {{ network_test_fixtures if network_test_full_coverage | bool else
+         network_test_fixtures | selectattr('iface', 'equalto', network_test_bridge) | list }}
+- name: Protect system bridges from fixture and spare-NIC selection
+  ansible.builtin.assert:
+    that:
+      - network_test_selected_fixtures | length > 0
+      - network_test_selected_fixtures | map(attribute='iface') | list | unique | length == network_test_selected_fixtures | length
+      - (network_test_selected_fixtures | map(attribute='iface') | list + network_test_spare_nics) | intersect(['vmbr0', 'vmbr1']) | length == 0
+      - network_test_full_coverage | bool or network_test_selected_fixtures | length == 1
+      - network_test_full_coverage | bool or network_test_selected_fixtures[0].type == 'bridge'
+      - network_test_full_coverage | bool or network_test_selected_fixtures[0].bridge_ports == []
+      - network_test_full_coverage | bool or 'gateway' not in network_test_selected_fixtures[0]
+      - network_test_full_coverage | bool or 'gateway6' not in network_test_selected_fixtures[0]
+    fail_msg: Isolated tests require one unused bridge with no ports or gateway; vmbr0 and vmbr1 are always protected.
+- name: Capture system bridge configuration before any write
+  ansible.proxmox.proxmox_node_network_info:
+    node: '{{ proxmox_node }}'
+    iface: '{{ network_system_bridge }}'
+  loop: [vmbr0, vmbr1]
+  loop_control:
+    loop_var: network_system_bridge
+  register: network_test_system_before
+  no_log: true
+- name: Require both prepared baseline bridges before testing their preservation
+  ansible.builtin.assert:
+    that:
+      - network_test_system_before.results | map(attribute='interfaces') | map('length') | list == [1, 1]
+      - network_baseline_interfaces | map(attribute='type') | list == ['bridge', 'bridge']
+      - network_baseline_interfaces | map(attribute='autostart', default=false) | map('bool') | list == [true, true]
+  vars:
+    network_baseline_interfaces: '{{ network_test_system_before.results | map(attribute="interfaces") | flatten }}'
+- name: Check every candidate through native details before claiming ownership
+  ansible.proxmox.proxmox_node_network_info:
+    node: '{{ proxmox_node }}'
+    iface: '{{ network_candidate.iface }}'
+  loop: '{{ network_test_selected_fixtures }}'
+  loop_control:
+    loop_var: network_candidate
+    label: '{{ network_candidate.iface }}'
+  register: network_test_candidates
+- name: Require every fixture identifier to be unused
+  ansible.builtin.assert:
+    that:
+      - network_test_candidates.results | rejectattr('interfaces', 'equalto', []) | list | length == 0
+      - network_test_initial.results[0].interfaces | map(attribute='iface') | intersect(['vlan' ~ integration_resource_ids[1]]) | length == 0
+    fail_msg: A test identifier already exists; no existing configuration has been claimed or modified.
+- name: Claim only checked unused identifiers before attempted creation
+  ansible.builtin.set_fact:
+    network_test_owned: '{{ network_test_selected_fixtures | map(attribute="iface") | list }}'
+- name: Seed owned dynamic address methods unavailable through the API
+  when: network_test_full_coverage | bool
+  block:
+    - name: Read the exclusively owned guest configuration before preparation
+      ansible.builtin.slurp:
+        src: /etc/network/interfaces
+      register: network_preseed_base
+    - name: Append only the checked unused DHCP and SLAAC fixture stanzas
+      ansible.builtin.copy:
+        dest: /etc/network/interfaces
+        mode: '0644'
+        content: |
+          {{ network_preseed_base.content | b64decode | trim }}
+
+          {% for iface in network_test_preseeded_ifaces %}
+          iface {{ iface }} inet dhcp
+            #{{ network_test_marker }}
+
+          iface {{ iface }} inet6 auto
+
+          {% endfor %}
+    - name: Independently read each prepared dynamic fixture
+      ansible.proxmox.proxmox_node_network_info:
+        node: '{{ proxmox_node }}'
+        iface: '{{ item }}'
+      loop: '{{ network_test_preseeded_ifaces }}'
+      register: network_preseeded
+    - name: Require owned inactive DHCP and SLAAC stanzas before conversions
+      ansible.builtin.assert:
+        that:
+          - item.interfaces | length == 1
+          - item.interfaces[0].type == 'eth'
+          - item.interfaces[0].comments | trim == network_test_marker
+          - item.interfaces[0].method == 'dhcp'
+          - item.interfaces[0].method6 == 'auto'
+          - not item.interfaces[0].autostart | default(false) | bool
+      loop: '{{ network_preseeded.results }}'
+    - name: Record the independently verified fixture creation
+      ansible.builtin.set_fact:
+        network_test_created: '{{ network_test_created + network_test_preseeded_ifaces }}'
+- name: Create and independently verify the owned fixtures
+  ansible.builtin.include_tasks: fixture.yml
+  loop: '{{ network_test_selected_fixtures | selectattr("iface", "equalto", network_test_bridge) | list }}'
+  loop_control:
+    loop_var: network_fixture
+    label: '{{ network_fixture.iface }}'

@@ -1,0 +1,217 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Prepare exercise and remove only this invocation's guest
+  block:
+    - name: Initialize guest ownership
+      ansible.builtin.set_fact:
+        network_guest_claimed: false
+        network_guest_cleanup_errors: []
+    - name: Snapshot the hosting node network without writes
+      ansible.proxmox.proxmox_node_network_info:
+        node: '{{ proxmox_node }}'
+      register: network_host_before
+      no_log: true
+    - name: Refuse existing VM identifiers media or storage volumes
+      proxmox_node_network_guest_fixture:
+        operation: preflight
+    - name: Claim the checked unused guest namespace
+      ansible.builtin.set_fact:
+        network_guest_claimed: true
+    - name: Allocate a controller preparation directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: ansible-netenv-
+      register: network_guest_workspace
+    - name: Install ISO writer only in the temporary preparation directory
+      ansible.builtin.command:
+        argv:
+          - '{{ ansible_playbook_python }}'
+          - -m
+          - pip
+          - install
+          - --target
+          - '{{ network_guest_workspace.path }}/python'
+          - pycdlib==1.14.0
+        creates: '{{ network_guest_workspace.path }}/python/pycdlib'
+    - name: Read the official cloud image checksum manifest
+      ansible.builtin.uri:
+        url: https://cloud.debian.org/images/cloud/trixie/latest/SHA512SUMS
+        return_content: true
+      register: network_cloud_checksums
+    - name: Select the exact image checksum
+      ansible.builtin.set_fact:
+        network_cloud_checksum: >-
+          {{ (network_cloud_checksums.content.splitlines() | select('search', '  debian-13-genericcloud-amd64.qcow2$') | first).split()[0] }}
+    - name: Create the stopped guest with user-mode NAT and no host bridge attachment
+      ansible.proxmox.proxmox_vm:
+        node: '{{ proxmox_node }}'
+        vmid: '{{ network_test_guest_vmid }}'
+        name: '{{ network_test_guest_name }}'
+        memory: 8192
+        cores: 2
+        cpu: host
+        ostype: l26
+        scsihw: virtio-scsi-single
+        network:
+          - name: net0
+            model: virtio
+        state: present
+    - name: Download only checksum-verified owned cloud media
+      proxmox_node_network_guest_fixture:
+        operation: download
+        image_url: '{{ network_test_image_url }}'
+        image_checksum: '{{ network_cloud_checksum }}'
+    - name: Generate and upload the guest-only cloud-init seed
+      proxmox_node_network_guest_fixture:
+        operation: seed
+        workspace: '{{ network_guest_workspace.path }}'
+        python_path: '{{ network_guest_workspace.path }}/python'
+        user_data: '{{ lookup("ansible.builtin.template", "cloud-init.yml.j2") }}'
+    - name: Import and configure only the owned guest disk
+      proxmox_node_network_guest_fixture:
+        operation: configure
+    - name: Start the prepared guest
+      ansible.proxmox.proxmox_vm_powerstate:
+        vmid: '{{ network_test_guest_vmid }}'
+        powerstate: start
+    - name: Wait for cloud-init to install the independent guest agent
+      proxmox_node_network_guest_fixture:
+        operation: agent
+      register: network_guest_ready
+      until: network_guest_ready.guest.ready | default(false)
+      retries: 120
+      delay: 10
+    - name: Stage the current collection without hosting credentials
+      proxmox_node_network_guest_fixture:
+        operation: stage
+        workspace: '{{ network_guest_workspace.path }}'
+    - name: Install Proxmox OVS and FRR only inside the owned guest
+      proxmox_node_network_guest_fixture:
+        operation: install
+      register: network_guest_install_started
+    - name: Wait for the guest installation playbook
+      proxmox_node_network_guest_fixture:
+        operation: status
+        phase: install
+      register: network_guest_install
+      until: network_guest_install.guest.exited | default(false)
+      retries: 180
+      delay: 10
+    - name: Require successful guest preparation
+      ansible.builtin.assert:
+        that:
+          - network_guest_install.guest.exitcode == 0
+    - name: Refresh the checkout and controller runtime selection before testing
+      proxmox_node_network_guest_fixture:
+        operation: stage
+        workspace: '{{ network_guest_workspace.path }}'
+    - name: Gracefully shut down the prepared guest before booting its Proxmox kernel
+      ansible.proxmox.proxmox_vm_powerstate:
+        vmid: '{{ network_test_guest_vmid }}'
+        powerstate: shutdown
+        task_timeout: 300
+    - name: Start the prepared guest after shutdown cleanup releases its lock
+      ansible.proxmox.proxmox_vm_powerstate:
+        vmid: '{{ network_test_guest_vmid }}'
+        powerstate: start
+        task_timeout: 300
+      register: network_guest_restarted
+      until: network_guest_restarted is succeeded
+      retries: 6
+      delay: 10
+    - name: Wait for the restarted guest agent and Proxmox kernel
+      proxmox_node_network_guest_fixture:
+        operation: agent
+        phase: tests
+      register: network_guest_ready
+      until: network_guest_ready.guest.ready | default(false)
+      retries: 90
+      delay: 10
+    - name: Start the complete paired integration suite in the owned guest
+      proxmox_node_network_guest_fixture:
+        operation: tests
+      register: network_guest_tests_started
+    - name: Wait for all integration scenarios
+      proxmox_node_network_guest_fixture:
+        operation: status
+        phase: tests
+      register: network_guest_tests
+      until: network_guest_tests.guest.exited | default(false)
+      retries: 240
+      delay: 10
+    - name: Require every integration scenario to have passed
+      ansible.builtin.assert:
+        that:
+          - network_guest_tests.guest.exitcode == 0
+  always:
+    - name: Preserve phase evidence before removing the guest
+      ansible.builtin.include_tasks:
+        file: guest_evidence.yml
+        apply:
+          ignore_errors: true
+      loop: >-
+        {{ (['install'] if network_guest_install_started is defined and network_guest_install_started is succeeded else []) +
+           (['tests'] if network_guest_tests_started is defined and network_guest_tests_started is succeeded else []) }}
+      loop_control:
+        loop_var: network_guest_phase
+    - name: Independently check guest ownership before deletion
+      ansible.proxmox.proxmox_vm_info:
+        node: '{{ proxmox_node }}'
+        vmid: '{{ network_test_guest_vmid }}'
+      register: network_guest_cleanup_vm
+      retries: 3
+      delay: 5
+      until: network_guest_cleanup_vm is succeeded
+      ignore_errors: true
+      when: network_guest_claimed | default(false)
+    - name: Delete only the guest still bearing this invocation's ownership name
+      ansible.proxmox.proxmox_vm:
+        node: '{{ proxmox_node }}'
+        vmid: '{{ network_test_guest_vmid }}'
+        name: '{{ network_test_guest_name }}'
+        state: absent
+        power_cycle: 'off'
+        task_timeout: 900
+      register: network_guest_deleted
+      retries: 3
+      delay: 5
+      until: network_guest_deleted is succeeded
+      ignore_errors: true
+      when:
+        - network_guest_claimed | default(false)
+        - network_guest_cleanup_vm is succeeded
+        - network_guest_cleanup_vm.vms | length == 1
+        - network_guest_cleanup_vm.vms[0].name == network_test_guest_name
+    - name: Remove and independently verify all owned guest disks and media
+      proxmox_node_network_guest_fixture:
+        operation: cleanup
+      register: network_guest_removed
+      retries: 3
+      delay: 5
+      until: network_guest_removed is succeeded
+      ignore_errors: true
+      when: network_guest_claimed | default(false)
+    - name: Read the hosting node network again
+      ansible.proxmox.proxmox_node_network_info:
+        node: '{{ proxmox_node }}'
+      register: network_host_after
+      retries: 3
+      delay: 5
+      until: network_host_after is succeeded
+      ignore_errors: true
+      no_log: true
+    - name: Remove the temporary controller preparation directory
+      ansible.builtin.file:
+        path: '{{ network_guest_workspace.path }}'
+        state: absent
+      when: network_guest_workspace.path is defined
+    - name: Require unchanged existing host network and complete guest cleanup
+      ansible.builtin.assert:
+        that:
+          - network_host_before is succeeded
+          - network_host_after is succeeded
+          - network_host_after.interfaces | sort(attribute='iface') == network_host_before.interfaces | sort(attribute='iface')
+          - network_host_after.changes == network_host_before.changes
+          - not network_guest_claimed | default(false) or network_guest_removed is succeeded

@@ -1,0 +1,12 @@
+#cloud-config
+hostname: pvenet{{ network_test_guest_vmid }}
+manage_etc_hosts: true
+package_update: true
+packages:
+  - qemu-guest-agent
+  - python3
+  - python3-apt
+  - ansible-core
+  - ca-certificates
+runcmd:
+  - [systemctl, enable, --now, qemu-guest-agent]

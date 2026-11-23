@@ -1,0 +1,64 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Reconcile OVS tags options modes and slave membership
+  ansible.builtin.include_tasks: scenario.yml
+  loop:
+    - parameters:
+        iface: '{{ network_test_ovs_internal }}'
+        ovs_tag: 43
+        ovs_options: vlan_mode=native-untagged
+      expected:
+        ovs_tag: 43
+        ovs_options: vlan_mode=native-untagged
+    - parameters:
+        iface: '{{ network_test_ovs_internal }}'
+        reset:
+          - ovs_tag
+          - ovs_options
+      missing:
+        - ovs_tag
+        - ovs_options
+    - parameters:
+        iface: '{{ network_test_ovs_bond }}'
+        ovs_bonds: '{{ network_test_spare_nics }}'
+        bond_mode: lacp-balance-tcp
+      expected:
+        bond_mode: lacp-balance-tcp
+        ovs_bonds: '{{ network_test_spare_nics | sort | join('' '') }}'
+    - parameters:
+        iface: '{{ network_test_ovs_bond }}'
+        ovs_bonds: []
+        reset:
+          - bond_mode
+      expected:
+        bond_mode: active-backup
+  loop_control:
+    loop_var: network_scenario
+- name: Exercise all additional OVS modes with predictions and repeated no-ops
+  ansible.builtin.include_tasks: scenario.yml
+  vars:
+    network_scenario:
+      parameters:
+        iface: '{{ network_test_ovs_bond }}'
+        bond_mode: '{{ network_ovs_mode }}'
+      expected:
+        bond_mode: '{{ network_ovs_mode }}'
+  loop: [balance-slb, lacp-balance-slb, lacp-balance-tcp, active-backup]
+  loop_control:
+    loop_var: network_ovs_mode
+- name: Exercise and reset OVS bridge options
+  ansible.builtin.include_tasks: scenario.yml
+  loop:
+    - parameters:
+        iface: '{{ network_test_ovs_bridge }}'
+        ovs_options: datapath_type=netdev
+      expected:
+        ovs_options: datapath_type=netdev
+    - parameters:
+        iface: '{{ network_test_ovs_bridge }}'
+        reset: [ovs_options]
+      missing: [ovs_options]
+  loop_control:
+    loop_var: network_scenario

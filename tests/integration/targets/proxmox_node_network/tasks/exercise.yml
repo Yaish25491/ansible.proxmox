@@ -1,0 +1,88 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Check the guest preparation marker before any network writes
+  ansible.builtin.stat:
+    path: /run/ansible-network-guest
+  register: network_guest_marker
+- name: Require the freshly prepared guest environment
+  ansible.builtin.assert:
+    that:
+      - network_guest_marker.stat.exists
+    fail_msg: The internal exercise target must run inside the guest created by preparation.
+- name: Reset fixture ownership for this invocation
+  ansible.builtin.set_fact:
+    network_test_owned: []
+    network_cleanup_errors: []
+    network_test_comment_resets: []
+    network_test_runtime_started: false
+    network_test_ovs_ready: false
+    network_test_unverified: []
+    network_test_created: []
+- name: Exercise staged interface configuration and independent reads
+  block:
+    - name: Independently verify the designated node
+      ansible.proxmox.proxmox_node_info:
+        node: '{{ proxmox_node }}'
+        gather_subset: []
+      register: network_test_node
+    - name: Require a real node
+      ansible.builtin.assert:
+        that:
+          - network_test_node.nodes | length == 1
+    - name: Read network configuration in normal and check mode
+      ansible.proxmox.proxmox_node_network_info:
+        node: '{{ proxmox_node }}'
+      check_mode: '{{ item }}'
+      loop:
+        - false
+        - true
+      register: network_test_initial
+      no_log: true
+    - name: Verify read-only observations
+      ansible.builtin.assert:
+        that:
+          - network_test_initial.results | selectattr('changed', 'equalto', true) | list | length == 0
+      no_log: true
+    - name: Read loopback through the native detail endpoint in both modes
+      ansible.proxmox.proxmox_node_network_info:
+        node: '{{ proxmox_node }}'
+        iface: lo
+      check_mode: '{{ item }}'
+      loop:
+        - false
+        - true
+      register: network_loopback
+      no_log: true
+    - name: Verify loopback details without writes
+      ansible.builtin.assert:
+        that:
+          - network_loopback_result is not changed
+          - network_loopback_result.interfaces[0].iface == 'lo'
+          - network_loopback_result.interfaces[0].type == 'loopback'
+          - network_loopback_result.interfaces[0].method == 'loopback'
+      loop: '{{ network_loopback.results }}'
+      loop_control:
+        loop_var: network_loopback_result
+      no_log: true
+    - name: Verify rejected inputs and missing selections
+      ansible.builtin.include_tasks: errors.yml
+    - name: Prepare and test owned network fixtures
+      when: network_test_allow_staging | bool
+      block:
+        - name: Prepare isolated fixtures before the test scenarios
+          ansible.builtin.include_tasks: prepare.yml
+        - name: Exercise the isolated bridge without physical ports or node-wide operations
+          ansible.builtin.include_tasks: isolated.yml
+        - name: Exercise deterministic failure handling with the owned bridge
+          ansible.builtin.include_tasks: faults.yml
+        - name: Exercise real permission failures with an owned restricted identity
+          ansible.builtin.include_tasks: permissions.yml
+        - name: Exercise the complete native network suite
+          ansible.builtin.include_tasks: full.yml
+          when: network_test_full_coverage | bool
+  always:
+    - name: Remove and independently verify only owned staged fixtures
+      ansible.builtin.include_tasks: cleanup.yml
+      when: network_test_owned | length > 0

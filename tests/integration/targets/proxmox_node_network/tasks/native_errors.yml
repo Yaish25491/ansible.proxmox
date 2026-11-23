@@ -1,0 +1,43 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Read the baseline before invalid native requests
+  ansible.proxmox.proxmox_node_network_info:
+    node: '{{ proxmox_node }}'
+  register: network_errors_before
+  no_log: true
+- name: Reject invalid IPv6 and topology settings in both modes
+  ansible.proxmox.proxmox_node_network: {}
+  args: "{{ network_error_case.0 | combine({'node': proxmox_node}) }}"
+  check_mode: '{{ network_error_case.1 }}'
+  loop: |-
+    {{ [
+      {'iface': network_test_bridge, 'cidr6': 'ff02::1/64'},
+      {'iface': network_test_bridge, 'cidr': '192.0.2.1/0'},
+      {'iface': network_test_bond, 'slaves': [network_test_bridge]},
+      {'iface': network_test_ovs_internal, 'ovs_bridge': network_test_bridge},
+      {'iface': network_test_ovs_bridge, 'ovs_options': 'tag=42'},
+      {'state': 'applied', 'iface': network_test_bridge},
+      {'iface': network_test_ovs_bridge, 'vrf': '0'},
+      {'iface': network_test_ovs_bridge, 'ovs_options': '0'},
+      {'iface': network_test_custom_vlan, 'vlan_raw_device': network_test_ovs_bridge},
+      {'iface': network_test_custom_vlan, 'mtu': 9000}
+      ] | product([false, true]) | list }}
+  loop_control:
+    loop_var: network_error_case
+  register: network_native_errors
+  ignore_errors: true
+- name: Read independently after rejected requests
+  ansible.proxmox.proxmox_node_network_info:
+    node: '{{ proxmox_node }}'
+  register: network_errors_after
+  no_log: true
+- name: Require consistent rejection and actual immutability
+  ansible.builtin.assert:
+    that:
+      - network_native_errors.results | rejectattr('failed', 'equalto', true) | list | length == 0
+      - network_native_errors.results | selectattr('changed', 'equalto', true) | list | length == 0
+      - network_errors_before.interfaces | sort(attribute='iface') == network_errors_after.interfaces | sort(attribute='iface')
+      - network_errors_before.changes == network_errors_after.changes
+  no_log: true

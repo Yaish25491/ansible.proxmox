@@ -107,6 +107,41 @@ by unit tests and check-mode predictions. Target defaults apply equally to local
 and CI runs; the shared configuration generator and workflow need no host-specific
 configuration.
 
+## Node network configuration integration tests
+
+Run from the collection checkout with the shared private integration configuration:
+
+```bash
+ansible-test integration proxmox_node_network --local --python 3.11 --no-temp-workdir
+```
+
+Preparation uses the existing API identity with Administrator propagated on `/`
+to create a uniquely named, ownership-checked VM on `proxmox_node`.
+It downloads a checksum-verified Debian cloud image, installs Proxmox VE, OVS
+and FRR inside the guest, and creates dummy NICs and a VRF there. QEMU user-mode NAT
+provides outbound access without attaching the VM to an existing bridge.
+The hosting node needs 10 GiB available RAM, disk space for a 32 GiB guest,
+and outbound Debian/Proxmox repository access. Storage defaults are
+`network_test_guest_storage: local-lvm` and `network_test_media_storage: local`
+(the latter needs `iso` and `import` content enabled).
+
+The guest installs the originating controller's exact Ansible-core release or
+Git revision and matching Python family. The complete paired action/info suite
+runs inside this guest, including Linux
+and OVS interface types, addressing, reconciliation, resets, all native filters,
+populated SDN observations, permission denial, apply/reload/FRR and discard.
+Controlled fault scenarios exercise ignored writes, readback errors and task
+failure/timeout handling; these are distinct from real kernel reloads.
+The guest-agent channel remains available independently of guest networking.
+Hosting API credentials stay on the controller; the guest uses its own token.
+
+Cleanup runs in `always`, removes the owned guest, media and allocated volumes,
+and independently checks their absence and the unchanged hosting-node network.
+Guest logs are saved under ignored `tests/output/network-guest/`. Existing
+`vmbr0` and `vmbr1` are never selected as fixtures. The internal
+`network_test_in_guest` flag prevents recursive preparation and must not be set
+in the hosting-node configuration.
+
 ## Shared LXC integration test prerequisites
 
 The `proxmox_lxc_template`, `proxmox_lxc_clone`, `proxmox_lxc_snapshot`, and
