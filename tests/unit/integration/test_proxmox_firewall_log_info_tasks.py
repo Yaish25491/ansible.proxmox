@@ -29,7 +29,9 @@ def run_assertions(tmp_path, filename, variables):
              and task.get("ansible.builtin.include_tasks") != "queries.yml"]
     for task in tasks:
         if task.get("ansible.builtin.include_tasks") == "records.yml":
-            task["ansible.builtin.include_tasks"] = str(TARGET / "tasks/records.yml")
+            # Delegated unit payloads omit built-in modules such as include_tasks.
+            task["block"] = yaml.safe_load((TARGET / "tasks/records.yml").read_text())
+            del task["ansible.builtin.include_tasks"]
     defaults = yaml.safe_load((TARGET / "defaults/main.yml").read_text())
     play = [{"hosts": "localhost", "gather_facts": False, "vars": dict(defaults, **variables), "tasks": tasks}]
     path = tmp_path / "assertions.yml"
