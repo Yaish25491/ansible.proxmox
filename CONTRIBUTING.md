@@ -231,6 +231,25 @@ in check mode, reserved role identifiers, and built-in update/deletion protectio
 with independent verification that built-in privileges remain unchanged.
 Run only with explicit authorization to create and remove these test identities.
 
+## Token identity integration tests
+
+The `proxmox_token` target tests the lifecycle module together with
+`proxmox_token_info`, using the shared private integration configuration.
+Run `ansible-test integration proxmox_token` from the collection root.
+The target creates uniquely named, ownership-checked identity fixtures and
+removes them in `always`, continuing cleanup after individual errors and
+independently verifying removal. It does not assign ACLs or alter the
+controller's authentication identity. Fixture users, where needed, are disabled
+PVE-realm accounts without passwords. Token secrets are hidden from output.
+Coverage includes literal percent escapes, number signs and question marks in
+owner identifiers, preservation of a separate decoded-looking sibling account,
+and empty-string comment updates. Literal `0` is rejected before writes in
+normal and check mode because Proxmox configuration persistence drops it and
+would clear an existing comment. Older servers that ignore empty-string updates
+must fail readback verification and preserve the original metadata; the target
+reports that outcome separately from successful clearing and repeated no-op
+coverage on supported servers.
+Run only with explicit authorization to create and remove these test identities.
 ## Authentication realm integration tests
 
 The `proxmox_realm` target tests configuration lifecycle together with
@@ -306,3 +325,38 @@ Selected and returned paths must belong to supported PVE 9 ACL namespaces.
 Unsupported paths, malformed privilege maps and invalid propagation flags fail
 explicitly in both modes. Path validity does not establish object existence;
 valid paths for not-yet-created objects retain their native inheritance semantics.
+## ACL integration tests
+
+Configured ACL entries and effective permissions are distinct APIs: this pair
+manages and reads individual role assignments (`access/acl`), while effective
+permission queries evaluate inherited roles, group membership and token limits
+into privilege flags (`access/permissions`). They share the collection's client,
+authentication and error handling, while keeping their resource-specific logic
+and result models separate. ACA-5629 covers ACL lifecycle; ACA-5631 explicitly
+requires a read-only effective-permission module.
+
+The `proxmox_acl` target tests individual bindings together with
+`proxmox_acl_info`. Run `ansible-test integration proxmox_acl` with the shared
+private integration configuration. It creates a uniquely named disabled,
+passwordless PVE user, group and token. It assigns the built-in `PVEAuditor`
+and `NoAccess` roles only to these owned subjects on `/vms`, and never changes
+the controller's identity.
+Run only with authorization to create/remove these fixtures and ACL entries.
+
+The target checks absence before claiming ownership, then exercises lifecycle,
+propagation, omission, no-ops, check-mode immutability, independent reads and
+rejected requests. Cleanup attempts all owned bindings before the user,
+continues after errors and independently verifies removal. Group fixtures reuse
+the public group lifecycle/info modules. The role-local token helper verifies a
+matching owned identifier, ownership comment and disabled parent before writes;
+token creation secrets are discarded. Supporting ACLs are removed before the
+token/group and parent user, and removal is independently verified. Group and
+token cases also cover propagation reconciliation, omission, subject-only reads
+and preservation of the unrelated user binding. No external identity provider
+or unmerged public role/token module is needed.
+
+The ACL target also verifies unsupported path families fail without changes in
+both normal and check mode, including `/no_path`, while preserving the owned
+neighboring binding. Native ACL deletion still requires existing subjects and
+roles; remove their bindings first. Arbitrary syntactically valid paths remain
+readable and removable to support bindings under obsolete path families.

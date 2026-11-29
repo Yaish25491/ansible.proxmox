@@ -3,6 +3,8 @@ requires_ansible: ">=2.16.0"
 
 action_groups:
   proxmox:
+    - proxmox_acl
+    - proxmox_acl_info
     - proxmox_api_connection_info
     - proxmox_group
     - proxmox_group_info
@@ -28,6 +30,8 @@ action_groups:
     - proxmox_realm_info
     - proxmox_role
     - proxmox_role_info
+    - proxmox_token
+    - proxmox_token_info
     - proxmox_user
     - proxmox_user_info
     - proxmox_vm

@@ -1,6 +1,6 @@
 # Ansible Proxmox Collection
 
-[![Ansible lint](https://github.com/ansible-collections/ansible.proxmox/actions/workflows/ansible-lint.yml/badge.svg?branch=main)](https://github.com/ansible-collections/ansible.proxmox/actions/workflows/ansible-lint.yml) [![Sanity](https://github.com/ansible-collections/ansible.proxmox/actions/workflows/sanity.yml/badge.svg?branch=main)](https://github.com/ansible-collections/ansible.proxmox/actions/workflows/sanity.yml) [![Units](https://github.com/ansible-collections/ansible.proxmox/actions/workflows/units.yml/badge.svg?branch=main)](https://github.com/ansible-collections/ansible.proxmox/actions/workflows/units.yml) [![SonarCloud](https://sonarcloud.io/api/project_badges/measure?project=ansible-collections_ansible.proxmox&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=ansible-collections_ansible.proxmox)
+[![Certification](https://github.com/ansible-collections/ansible.proxmox/actions/workflows/certification.yml/badge.svg?branch=main)](https://github.com/ansible-collections/ansible.proxmox/actions/workflows/certification.yml) [![Ansible lint](https://github.com/ansible-collections/ansible.proxmox/actions/workflows/ansible-lint.yml/badge.svg?branch=main)](https://github.com/ansible-collections/ansible.proxmox/actions/workflows/ansible-lint.yml) [![Units](https://github.com/ansible-collections/ansible.proxmox/actions/workflows/units.yml/badge.svg?branch=main)](https://github.com/ansible-collections/ansible.proxmox/actions/workflows/units.yml) [![Changelog](https://github.com/ansible-collections/ansible.proxmox/actions/workflows/changelog.yml/badge.svg?branch=main)](https://github.com/ansible-collections/ansible.proxmox/actions/workflows/changelog.yml) [![Docs lint](https://github.com/ansible-collections/ansible.proxmox/actions/workflows/docs-lint.yml/badge.svg?branch=main)](https://github.com/ansible-collections/ansible.proxmox/actions/workflows/docs-lint.yml) [![SonarCloud](https://sonarcloud.io/api/project_badges/measure?project=ansible-collections_ansible.proxmox&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=ansible-collections_ansible.proxmox)
 
 Ansible automation for managing the Proxmox platform across Proxmox VE (PVE)
 and Proxmox Backup Server (PBS).
@@ -112,19 +112,21 @@ against configured Proxmox services.
 
 ### Platforms and versions
 
-- Ansible Core 2.16 or later is required. CI unit tests cover Python 3.11
-  through 3.13; integration CI covers Ansible Core 2.16, 2.18, 2.20, and 2.21.
-- Live integration coverage currently targets Proxmox VE 9. There is currently
-  no PBS resource integration target.
+CI uses the [shared version matrices](https://github.com/eco-ansible-content/collections-standards/blob/49c5370064753b62b01792f25473cf58b05b5d47/README.md#supported-versions).
+
+- Ansible Core 2.16 or later is required. Unit CI covers Python 3.10 through
+  3.15 across Ansible Core 2.16 and 2.18 through 2.22, plus `devel`. Integration
+  CI covers Ansible Core 2.16, 2.18, and 2.20 through 2.22.
+- Live integration coverage currently targets Proxmox VE 9.
 
 ### Unit tests
 
 Unit tests live under `tests/unit/` and run without a Proxmox server. They cover
-shared connection and resource utilities as well as module behavior. Run them
-from the collection layout with:
+shared connection and resource utilities as well as module behavior. From the
+collection checkout root, run:
 
 ```bash
-ansible-test units
+make units
 ```
 
 ### Integration tests
@@ -133,14 +135,19 @@ Integration targets live under
 [`tests/integration/targets/`](tests/integration/targets/) and exercise modules
 against a live Proxmox environment. They require a reachable server, a configured
 node and storage, and credentials with the required privileges.
-Generate `tests/integration/integration_config.yml` with
-`tests/integration/generate_integration_config.sh`, then run:
+Activate a Python virtual environment, then set `PROXMOX_HOST` and either
+`PROXMOX_PASSWORD` or both `PROXMOX_TOKEN_ID` and `PROXMOX_TOKEN_SECRET`. The
+optional `PROXMOX_PORT`, `PROXMOX_USER`, `PROXMOX_CA_PATH`, and
+`PROXMOX_VALIDATE_CERTS` variables configure the connection. From the
+collection checkout root, run:
 
 ```bash
-ansible-test integration --allow-unsupported
+make integration
 ```
 
-To run one target, use `ansible-test integration <target>`.
+The Makefile installs Ansible Core and integration dependencies, installs the
+collection, generates the integration configuration, and runs the tests. To run
+one target, use `make integration INTEGRATION_TARGETS=<target>`.
 
 `ansible-test` loads the integration configuration automatically. The targets
 pass the `proxmox_api_host`, `proxmox_api_port`, `proxmox_api_user`,
