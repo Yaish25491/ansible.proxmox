@@ -8,7 +8,6 @@ on:
       - synchronize
       - reopened
     paths:
-      - '.github/workflows/integration.yml'
       - 'plugins/**'
       - 'requirements.txt'
       - 'tests/integration/**'
@@ -22,7 +21,7 @@ permissions:
 
 concurrency:
   group: proxmox-integration-${{ github.event.pull_request.number || github.ref_name }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   approve:
@@ -97,22 +96,17 @@ jobs:
 
       - name: Generate integration config
         run: |
-          umask 077
-          rm -f tests/integration/integration_config.yml
           source "${INTEGRATION_VENV}/bin/activate"
-          make -B generate-integration-config
+          make generate-integration-config
         env:
           PROXMOX_HOST: ${{ secrets.PROXMOX_HOST }}
           PROXMOX_TOKEN_ID: ${{ secrets.PROXMOX_TOKEN_ID }}
           PROXMOX_TOKEN_SECRET: ${{ secrets.PROXMOX_TOKEN_SECRET }}
           PROXMOX_USER: ${{ secrets.PROXMOX_USER }}
-          PROXMOX_PASSWORD: ''
-          PROXMOX_TFA_ALLOW_ENROLLMENT: 'false'
           PROXMOX_VALIDATE_CERTS: ${{ secrets.PROXMOX_VALIDATE_CERTS }}
           PROXMOX_CA_PATH: ${{ secrets.PROXMOX_CA_PATH }}
 
       - name: List integration targets
-        id: targets
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.event.pull_request.base.ref || github.event.repository.default_branch }}
@@ -125,7 +119,6 @@ jobs:
             git branch -f "${BASE_REF}" "origin/${BASE_REF}"
             git checkout -B "integration-pr-${PR_NUMBER}" HEAD
             git diff --name-only "origin/${BASE_REF}...HEAD" -- \
-              '.github/workflows/integration.yml' \
               ':(glob)plugins/**' \
               'requirements.txt' \
               ':(glob)tests/integration/**' \
@@ -134,35 +127,23 @@ jobs:
               cat "${RUNNER_TEMP}/ansible-changed-files.txt"
               ansible-test integration --list-targets \
                 --changed-from "${RUNNER_TEMP}/ansible-changed-files.txt" > targets.txt
-              tfa_selection=(--changed-from "${RUNNER_TEMP}/ansible-changed-files.txt")
-              if grep -Fxq '.github/workflows/integration.yml' "${RUNNER_TEMP}/ansible-changed-files.txt"; then
-                tfa_selection=()
-              fi
-              ansible-test integration proxmox_tfa --allow-disabled --list-targets \
-                "${tfa_selection[@]}" > tfa-targets.txt
             else
               : > targets.txt
-              : > tfa-targets.txt
             fi
           else
             ansible-test integration --list-targets > targets.txt
-            ansible-test integration proxmox_tfa --allow-disabled --list-targets > tfa-targets.txt
           fi
           if [[ "${EVENT_NAME}" == 'schedule' && ! -s targets.txt ]]; then
             echo "::error::Scheduled integration run discovered no targets."
             exit 1
           fi
           cat targets.txt
-          if [[ -s tfa-targets.txt ]]; then
-            echo 'tfa=true' >> "${GITHUB_OUTPUT}"
-          else
-            echo 'tfa=false' >> "${GITHUB_OUTPUT}"
-          fi
 
       - name: Run integration tests
         env:
           ANSIBLE_COLLECTIONS_PATH: ${{ github.workspace }}
           ANSIBLE_VERSION: ${{ matrix.ansible_version }}
+          PROXMOX_PASSWORD: ${{ secrets.PROXMOX_PASSWORD }}
         run: |
           set -euo pipefail
           source "${INTEGRATION_VENV}/bin/activate"
@@ -176,38 +157,13 @@ jobs:
             INTEGRATION_TARGETS="${targets[*]}" \
             CLI_ARGS="-v --color"
 
-      - name: Run password-authenticated TFA integration tests
-        if: ${{ !cancelled() && steps.targets.outputs.tfa == 'true' }}
-        env:
-          ANSIBLE_COLLECTIONS_PATH: ${{ github.workspace }}
-          ANSIBLE_ROLES_PATH: ${{ github.workspace }}/ansible_collections/ansible/proxmox/tests/integration/targets
-          PROXMOX_HOST: ${{ secrets.PROXMOX_HOST }}
-          PROXMOX_USER: root@pam
-          PROXMOX_PASSWORD: ${{ secrets.PROXMOX_PASSWORD }}
-          PROXMOX_TOKEN_ID: ''
-          PROXMOX_TOKEN_SECRET: ''
-          PROXMOX_TFA_ALLOW_ENROLLMENT: 'true'
-          PROXMOX_VALIDATE_CERTS: ${{ secrets.PROXMOX_VALIDATE_CERTS }}
-          PROXMOX_CA_PATH: ${{ secrets.PROXMOX_CA_PATH }}
-        run: |
-          set -euo pipefail
-          if [[ -z "${PROXMOX_PASSWORD}" ]]; then
-            echo "::error::TFA integration requires the PROXMOX_PASSWORD secret for root@pam."
-            exit 1
-          fi
-          source "${INTEGRATION_VENV}/bin/activate"
-          umask 077
-          rm -f tests/integration/integration_config.yml
-          make -B generate-integration-config
-          ansible-test integration proxmox_tfa --allow-disabled -v --color
-
       - name: Clean integration files
         if: always()
         run: |
           if [[ -n "${INTEGRATION_VENV:-}" ]]; then
             rm -rf -- "${INTEGRATION_VENV}"
           fi
-          rm -f tests/integration/integration_config.yml targets.txt tfa-targets.txt "${RUNNER_TEMP}/ansible-changed-files.txt"
+          rm -f tests/integration/integration_config.yml targets.txt "${RUNNER_TEMP}/ansible-changed-files.txt"
 
   check:
     if: >-

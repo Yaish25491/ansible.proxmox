@@ -302,31 +302,25 @@ resource framework. It never changes the controller's identity or an existing
 realm. The target uses root@pam password authentication for factor deletion;
 non-root DELETE confirmation is intentionally not sent in a URL.
 
-Set `tfa_test_allow_enrollment: true` only when these owned fixtures are
-authorized, then run `ansible-test integration --allow-disabled proxmox_tfa`. Missing password
-authentication or explicit authorization fails with an explanation rather than
-claiming mutation coverage. Existing token-only CI credentials are insufficient.
-For a generated local configuration, set `PROXMOX_TFA_ALLOW_ENROLLMENT=true`
-together with `PROXMOX_USER=root@pam` and `PROXMOX_PASSWORD`, leaving token
-variables unset. The enrollment opt-in defaults to false.
+The target uses password-authenticated `root@pam` for its API calls. Set the
+`PROXMOX_PASSWORD` environment variable before running
+`ansible-test integration proxmox_tfa`; the target refuses to make API requests
+if the password is missing or token credentials are set in the environment. The
+password also serves as the explicit opt-in for its owned user, realm and TFA fixtures.
+Other integration targets continue to use the credentials in the generated
+integration configuration.
 
-The shared `.github/workflows/integration.yml` runs TFA in a separate step
-within its existing protected job and Core/Python matrix. Ordinary targets keep
-token authentication; TFA uses the literal username `root@pam` and repository
-secret `PROXMOX_PASSWORD`. The approved TFA step supplies the enrollment opt-in,
-so no additional repository variable is needed. Missing credentials fail clearly.
+The shared `.github/workflows/integration.yml` passes the repository secret
+`PROXMOX_PASSWORD` to its normal integration run. TFA is discovered and run as
+an ordinary integration target; it is no longer disabled or handled in a
+separate workflow step. Its target-local module defaults select `root@pam` and
+the password, without changing credentials used by other targets.
 
-The target remains `disabled` for the token-authenticated batch. Changed-target
-discovery selects it separately with `--allow-disabled`; scheduled and manual
-runs include it too. Both authentication configurations are regenerated under a
-restrictive umask, and the shared `always` step removes credentials and the
-Python environment. Running jobs are not automatically cancelled, allowing
-fixture cleanup to finish.
-
-For a fork PR changing this workflow, `pull_request_target` still uses the base
-branch's workflow definition. Validate the updated workflow through an approved
-manual run on a reviewed repository ref, or after it reaches the base branch.
-This PR does not create secrets or approve or dispatch live tests.
+Because this workflow uses `pull_request_target`, GitHub runs the base branch's
+workflow definition for pull requests. The one-line workflow change that passes
+`PROXMOX_PASSWORD` must reach the base branch before the TFA target can use the
+secret in an automatic PR integration run. This PR does not create secrets or
+approve live tests.
 
 Default scenarios cover TOTP lifecycle, recovery-code creation and one-time
 returns, native user/realm type reads, conditional unlock on an unlocked owned

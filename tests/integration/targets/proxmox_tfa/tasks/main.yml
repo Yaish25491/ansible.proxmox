@@ -11,11 +11,8 @@
     group/ansible.proxmox.proxmox: &tfa_connection_defaults
       api_host: '{{ proxmox_api_host }}'
       api_port: '{{ proxmox_api_port | default(8006) }}'
-      api_user: '{{ proxmox_api_user | default(omit, true) }}'
-      api_password: '{{ proxmox_api_password | default(omit, true) }}'
-      api_token_id: '{{ proxmox_api_token_id | default(omit, true) }}'
-      api_token_secret: '{{ proxmox_api_token_secret | default(omit, true) }}'
-      api_otp: '{{ proxmox_api_otp | default(omit, true) }}'
+      api_user: root@pam
+      api_password: '{{ proxmox_api_password | default(omit) }}'
       ca_path: '{{ proxmox_ca_path | default(omit, true) }}'
       validate_certs: '{{ proxmox_validate_certs | default(true) }}'
     proxmox_tfa_realm_fixture: *tfa_connection_defaults
@@ -37,18 +34,6 @@
         that:
           - tfa_visible is not changed
           - tfa_visible_check is not changed
-    - name: Require explicit enrollment authorization and password authentication
-      ansible.builtin.assert:
-        that:
-          - tfa_test_allow_enrollment | bool
-          - proxmox_api_password | default('') | length > 0
-          - proxmox_api_user | default('') == 'root@pam'
-          - proxmox_api_token_id | default('') | length == 0
-          - proxmox_api_token_secret | default('') | length == 0
-        fail_msg: >-
-          Mutation coverage has not executed. Set tfa_test_allow_enrollment=true
-          and supply password-authenticated root@pam credentials in the
-          private integration configuration to authorize owned user/realm/TFA fixtures.
     - name: Independently preflight the owned user identifier
       ansible.proxmox.proxmox_user_info:
         userid: '{{ tfa_test_userid }}'

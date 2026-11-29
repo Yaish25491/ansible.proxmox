@@ -11,9 +11,9 @@
   loop: "{{ ['.', '..'] | product([false, true]) | list }}"
   register: tfa_invalid_segment
   ignore_errors: true
-- name: Reject changing the controller authentication identity
+- name: Reject changing the root@pam integration identity
   ansible.proxmox.proxmox_tfa:
-    userid: '{{ proxmox_api_user }}'
+    userid: root@pam
     factor_id: controller-must-not-be-managed
     state: absent
   register: tfa_controller_guard
