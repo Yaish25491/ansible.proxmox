@@ -7,6 +7,7 @@
     group/ansible.proxmox.proxmox:
       api_host: "{{ proxmox_api_host }}"
       api_port: "{{ proxmox_api_port | default(8006) }}"
+      api_timeout: "{{ proxmox_api_timeout | default(10) }}"
       api_user: "{{ proxmox_api_user | default(omit, true) }}"
       api_password: "{{ proxmox_api_password | default(omit, true) }}"
       api_token_id: "{{ proxmox_api_token_id | default(omit, true) }}"
@@ -347,6 +348,9 @@
       ansible.proxmox.proxmox_lxc_powerstate_info:
         vmid: "{{ lxc_snapshot_vmid }}"
       register: lxc_snapshot_powerstate_after_rollback_again
+      until: lxc_snapshot_powerstate_after_rollback_again.powerstate | default('') == 'running'
+      retries: 12
+      delay: 10
 
     - name: Read snapshots after repeated rollback
       ansible.proxmox.proxmox_lxc_snapshot_info:
