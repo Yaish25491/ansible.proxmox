@@ -290,6 +290,78 @@ fields are excluded from results. Additional OpenID audience tests require
 `libpve-access-control >= 9.1.1`; enable them explicitly with
 `realm_test_audiences_supported: true` only on a compatible server.
 
+## Two-factor authentication integration tests
+
+The `proxmox_tfa` target exercises `proxmox_tfa` and `proxmox_tfa_info`
+together, including `state: configured` and `state: unlocked` operations. It
+creates one uniquely named disabled, passwordless PVE user and a disconnected
+LDAP realm definition.
+Both identifiers are preflighted absent before claiming ownership. Authentication
+is shared through group module defaults; the role-local realm helper reuses the
+resource framework. It never changes the controller's identity or an existing
+realm. The target uses root@pam password authentication for factor deletion;
+non-root DELETE confirmation is intentionally not sent in a URL.
+
+The target uses password-authenticated `root@pam` for its API calls. Set the
+`PROXMOX_PASSWORD` environment variable before running
+`ansible-test integration proxmox_tfa`; the target refuses to make API requests
+if the password is missing or token credentials are set in the environment. The
+password also serves as the explicit opt-in for its owned user, realm and TFA fixtures.
+Other integration targets continue to use the credentials in the generated
+integration configuration.
+
+The shared `.github/workflows/integration.yml` passes the repository secret
+`PROXMOX_PASSWORD` to its normal integration run. TFA is discovered and run as
+an ordinary integration target; it is no longer disabled or handled in a
+separate workflow step. Its target-local module defaults select `root@pam` and
+the password, without changing credentials used by other targets.
+
+Because this workflow uses `pull_request_target`, GitHub runs the base branch's
+workflow definition for pull requests. The one-line workflow change that passes
+`PROXMOX_PASSWORD` must reach the base branch before the TFA target can use the
+secret in an automatic PR integration run. This PR does not create secrets or
+approve live tests.
+
+Default scenarios cover TOTP lifecycle, recovery-code creation and one-time
+returns, native user/realm type reads, conditional unlock on an unlocked owned
+user, and realm TOTP/Yubico property reconciliation. The Yubico configuration
+uses a reserved `.invalid` validation URL and dummy API key on the unused owned
+realm; it does not call a Yubico provider or enroll a device. Cluster WebAuthn/U2F
+configuration is read and predicted in check mode only. Existing cluster settings
+are independently verified unchanged. Actual lockout reset and cluster-setting
+writes have unit coverage; these scenarios do not force account lockouts or
+change the existing cluster's authentication settings.
+
+Sensitive tasks use `no_log: true`. Recovery codes are never printed or
+persisted by the target. Cleanup removes owned factors before users, attempts
+realm cleanup even after individual errors, and independently verifies final
+absence. Failed cleanup is exposed. The test realm has no users and provider
+connection checks are disabled.
+
+Hardware and real Yubico enrollment require external fixtures. To exercise them,
+set `tfa_test_allow_provider_enrollment: true` and provide `tfa_test_provider_cases`
+as a list of mappings containing `type` (`webauthn`, `u2f` or `yubico`), `userid`
+and `response_command` (an argument list, not a shell command). Owners must be
+existing disabled `ansible-` test accounts marked with the exact comment
+`Owned Ansible TFA provider fixture`, with the required realm/cluster provider
+settings already configured. They must not be root or the operator, and must
+already have an enabled factor and the modern TFA marker. A read-only role-local
+helper verifies that marker without returning legacy keys. This prevents failed
+hardware registration from enabling TFA on an account that previously had none.
+The command receives the native serialized registration request on standard
+input for hardware types and returns the serialized authenticator response on
+standard output. For Yubico it receives empty input and returns a fresh device
+OTP. It must implement the authenticator's physical interaction externally.
+
+Each provider case preflights its unique type/description selector, claims only
+that absent factor, exercises enrollment and a repeated no-op, then removes only
+that factor and independently verifies the owner's original factors are intact.
+The original user attributes and modern TFA marker are also independently
+verified after cleanup. The existing owner is never created, changed or removed.
+Hardware challenges can expire server-side and there is no cancel/list-pending API; starting a challenge
+is reported as pending, not as a completed factor. With the provider gate disabled,
+the target explicitly reports hardware/Yubico live coverage as unexecuted.
+
 ## proxmox_permission_info integration tests
 
 ACA-5631 explicitly defines this read-only reader separately from ACL lifecycle

@@ -30,6 +30,7 @@ python3 - "${TEMPLATE}" "${OUTPUT}" <<'PY'
 import json
 import os
 from pathlib import Path
+import re
 import sys
 
 variables = (
@@ -43,12 +44,8 @@ variables = (
 )
 
 template = Path(sys.argv[1]).read_text(encoding="utf-8")
-for variable in variables:
-    template = template.replace("${%s}" % variable, json.dumps(os.environ[variable]))
-
-template = template.replace(
-    "${PROXMOX_VALIDATE_CERTS}",
-    "true" if os.environ["PROXMOX_VALIDATE_CERTS"].lower() in ("1", "true", "yes", "on") else "false",
-)
+values = {variable: json.dumps(os.environ[variable]) for variable in variables}
+values["PROXMOX_VALIDATE_CERTS"] = "true" if os.environ["PROXMOX_VALIDATE_CERTS"].lower() in ("1", "true", "yes", "on") else "false"
+template = re.sub(r"\$\{([A-Z_]+)\}", lambda match: values[match.group(1)], template)
 Path(sys.argv[2]).write_text(template, encoding="utf-8")
 PY

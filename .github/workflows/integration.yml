@@ -143,6 +143,7 @@ jobs:
         env:
           ANSIBLE_COLLECTIONS_PATH: ${{ github.workspace }}
           ANSIBLE_VERSION: ${{ matrix.ansible_version }}
+          PROXMOX_PASSWORD: ${{ secrets.PROXMOX_PASSWORD }}
         run: |
           set -euo pipefail
           source "${INTEGRATION_VENV}/bin/activate"
