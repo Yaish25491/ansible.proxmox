@@ -310,26 +310,23 @@ For a generated local configuration, set `PROXMOX_TFA_ALLOW_ENROLLMENT=true`
 together with `PROXMOX_USER=root@pam` and `PROXMOX_PASSWORD`, leaving token
 variables unset. The enrollment opt-in defaults to false.
 
-The target is marked `disabled` to keep it out of the global token-authenticated
-pipeline. `.github/workflows/proxmox_tfa.yml` runs this paired target explicitly
-with `--allow-disabled`, an isolated Python environment and protected environment
-approval. It requires repository secret `PROXMOX_TFA_ROOT_PASSWORD` and repository
-variable `PROXMOX_TFA_ALLOW_ENROLLMENT=true` for the designated endpoint. Missing
-prerequisites fail before execution. Configuration is regenerated with `make -B`
-under a restrictive umask, then removed in an `always` cleanup step.
+The shared `.github/workflows/integration.yml` runs TFA in a separate step
+within its existing protected job and Core/Python matrix. Ordinary targets keep
+token authentication; TFA uses the literal username `root@pam` and repository
+secret `PROXMOX_PASSWORD`. The approved TFA step supplies the enrollment opt-in,
+so no additional repository variable is needed. Missing credentials fail clearly.
 
-Automatic live runs use `pull_request` events from the same repository, checked
-by immutable repository IDs. Fork PRs require an explicitly authorized manual
-run with the full reviewed commit SHA in the workflow's `ref` input. The
-protected environment approval applies to every run; no unsafe privileged PR
-checkout or bot-name trust check is used.
+The target remains `disabled` for the token-authenticated batch. Changed-target
+discovery selects it separately with `--allow-disabled`; scheduled and manual
+runs include it too. Both authentication configurations are regenerated under a
+restrictive umask, and the shared `always` step removes credentials and the
+Python environment. Running jobs are not automatically cancelled, allowing
+fixture cleanup to finish.
 
-CI installs published Core 2.16, 2.18, 2.20 and 2.21 wheels from the hash-locked
-files under `tests/integration/requirements/tfa/`, then calls `ansible-test`
-directly. Refresh the four Core pins and common dependency hashes together and
-validate every lock on Linux x86_64 with Python 3.12. Only binary distributions
-are accepted; `make integration` is avoided because it reinstalls unlocked
-requirements. No secret, opt-in or workflow approval is created by this PR.
+For a fork PR changing this workflow, `pull_request_target` still uses the base
+branch's workflow definition. Validate the updated workflow through an approved
+manual run on a reviewed repository ref, or after it reaches the base branch.
+This PR does not create secrets or approve or dispatch live tests.
 
 Default scenarios cover TOTP lifecycle, recovery-code creation and one-time
 returns, native user/realm type reads, conditional unlock on an unlocked owned
@@ -370,3 +367,39 @@ verified after cleanup. The existing owner is never created, changed or removed.
 Hardware challenges can expire server-side and there is no cancel/list-pending API; starting a challenge
 is reported as pending, not as a completed factor. With the provider gate disabled,
 the target explicitly reports hardware/Yubico live coverage as unexecuted.
+
+## ACL integration tests
+
+Configured ACL entries and effective permissions are distinct APIs: this pair
+manages and reads individual role assignments (`access/acl`), while effective
+permission queries evaluate inherited roles, group membership and token limits
+into privilege flags (`access/permissions`). They share the collection's client,
+authentication and error handling, while keeping their resource-specific logic
+and result models separate. ACA-5629 covers ACL lifecycle; ACA-5631 explicitly
+requires a read-only effective-permission module.
+
+The `proxmox_acl` target tests individual bindings together with
+`proxmox_acl_info`. Run `ansible-test integration proxmox_acl` with the shared
+private integration configuration. It creates a uniquely named disabled,
+passwordless PVE user, group and token. It assigns the built-in `PVEAuditor`
+and `NoAccess` roles only to these owned subjects on `/vms`, and never changes
+the controller's identity.
+Run only with authorization to create/remove these fixtures and ACL entries.
+
+The target checks absence before claiming ownership, then exercises lifecycle,
+propagation, omission, no-ops, check-mode immutability, independent reads and
+rejected requests. Cleanup attempts all owned bindings before the user,
+continues after errors and independently verifies removal. Group fixtures reuse
+the public group lifecycle/info modules. The role-local token helper verifies a
+matching owned identifier, ownership comment and disabled parent before writes;
+token creation secrets are discarded. Supporting ACLs are removed before the
+token/group and parent user, and removal is independently verified. Group and
+token cases also cover propagation reconciliation, omission, subject-only reads
+and preservation of the unrelated user binding. No external identity provider
+or unmerged public role/token module is needed.
+
+The ACL target also verifies unsupported path families fail without changes in
+both normal and check mode, including `/no_path`, while preserving the owned
+neighboring binding. Native ACL deletion still requires existing subjects and
+roles; remove their bindings first. Arbitrary syntactically valid paths remain
+readable and removable to support bindings under obsolete path families.
