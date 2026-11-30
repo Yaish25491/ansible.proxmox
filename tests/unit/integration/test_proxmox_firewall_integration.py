@@ -14,7 +14,7 @@ import sys
 import pytest
 import yaml
 
-ROOT = Path(__file__).resolve().parents[4]
+ROOT = Path(__file__).resolve().parents[3]
 
 
 def run_assertions(tmp_path, tasks):

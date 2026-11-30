@@ -188,7 +188,9 @@ class ProxmoxFirewallAliasModule(ProxmoxFirewallScope, ProxmoxResourceModule):
 
     def update_resource(self, resource, updates):
         source = self._target if "rename" in updates and resource["name"].lower() == self._target.lower() else resource["name"]
-        self.call_mutation("Updating firewall alias", self.api.put, self._aliases_endpoint + "/" + quote(source, safe=""), digest=self._digest, **updates)
+        # Older APIs require cidr and clear omitted comments on every update.
+        values = {"cidr": resource["cidr"], "comment": resource.get("comment", ""), **updates}
+        self.call_mutation("Updating firewall alias", self.api.put, self._aliases_endpoint + "/" + quote(source, safe=""), digest=self._digest, **values)
         return self._verified_alias(self._target)
 
     def delete_resource(self, resource):

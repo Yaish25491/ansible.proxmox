@@ -61,6 +61,42 @@ def test_alias_native_rename_is_idempotent_and_preserves_neighbors(firewall_envi
     assert api.aliases["cluster/firewall"]["neighbor"] == {"cidr": "198.51.100.1"}
 
 
+@pytest.mark.parametrize("partial_updates", [False, True], ids=["before-1bba92a", "since-1bba92a"])
+@pytest.mark.parametrize("check_mode", [False, True])
+@pytest.mark.parametrize("scope,node,vmid,root", [
+    ("cluster", None, None, "cluster/firewall"),
+    ("qemu", "pve01", 100, "nodes/pve01/qemu/100/firewall"),
+    ("lxc", "pve01", 101, "nodes/pve01/lxc/101/firewall"),
+])
+@pytest.mark.parametrize("options,target,address,comment", [
+    ({"comment": "updated"}, "example_net", "192.0.2.1", "updated"),
+    ({"comment": ""}, "example_net", "192.0.2.1", ""),
+    ({"cidr": "2001:db8::1/128"}, "example_net", "2001:db8::1", "retained"),
+    ({"rename": "renamed_net"}, "renamed_net", "192.0.2.1", "retained"),
+])
+def test_alias_partial_requests_preserve_omitted_values_on_both_api_versions(
+    firewall_environment, firewall_run, partial_updates, check_mode, scope, node, vmid, root, options, target, address, comment
+):
+    module, client, api = firewall_environment(check_mode=check_mode, scope=scope, node=node, vmid=vmid, **options)
+    api.alias_partial_updates = partial_updates
+    api.aliases[root] = {"example_net": {"cidr": "192.0.2.1", "comment": "retained"}, "neighbor": {"cidr": "198.51.100.1"}}
+    before = copy.deepcopy(api.aliases)
+    result = firewall_run(Action, module, client)
+    assert result["changed"] is True
+    assert result["alias"]["name"] == target
+    assert result["alias"]["cidr"] == address
+    assert result["alias"].get("comment", "") == comment
+    if check_mode:
+        api.put.assert_not_called()
+        assert api.aliases == before
+        return
+    assert api.aliases[root][target]["cidr"] == address
+    assert api.aliases[root][target].get("comment", "") == comment
+    assert api.aliases[root]["neighbor"] == before[root]["neighbor"]
+    assert firewall_run(Action, module, client)["changed"] is False
+    assert api.put.call_count == 1
+
+
 def test_explicit_digest_is_checked_before_write_but_not_against_readback(firewall_environment, firewall_run):
     module, client, api = firewall_environment(cidr="192.0.2.2")
     api.aliases["cluster/firewall"]["example_net"] = {"cidr": "192.0.2.1"}
@@ -69,7 +105,7 @@ def test_explicit_digest_is_checked_before_write_but_not_against_readback(firewa
     result = firewall_run(Action, module, client)
     assert result["changed"] is True
     assert result["alias"]["digest"] != original_digest
-    api.put.assert_called_once_with("cluster/firewall/aliases/example_net", digest=original_digest, cidr="192.0.2.2")
+    api.put.assert_called_once_with("cluster/firewall/aliases/example_net", digest=original_digest, cidr="192.0.2.2", comment="")
 
 
 def test_case_insensitive_lookup_does_not_rename_when_updating_other_fields(firewall_environment, firewall_run):

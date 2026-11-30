@@ -171,6 +171,23 @@
       ansible.builtin.assert:
         that:
           - firewall_omitted is not changed
+    - name: Update only the address while preserving the description
+      ansible.proxmox.proxmox_firewall_alias:
+        name: '{{ firewall_fixture_name }}'
+        scope: '{{ firewall_context.scope }}'
+        node: '{{ firewall_context.node | default(omit) }}'
+        vmid: '{{ firewall_context.vmid | default(omit) }}'
+        cidr: 192.0.2.1/32
+      register: firewall_address_updated
+    - name: Independently read after the address-only update
+      ansible.proxmox.proxmox_firewall_alias_info: *id001
+      register: firewall_address_info
+    - name: Verify address change preserved the omitted description
+      ansible.builtin.assert:
+        that:
+          - firewall_address_updated is changed
+          - firewall_address_info.aliases[0].cidr == "192.0.2.1"
+          - firewall_address_info.aliases[0].comment == "Updated Ansible firewall fixture"
     - name: Clear the description explicitly
       ansible.proxmox.proxmox_firewall_alias:
         name: '{{ firewall_fixture_name }}'
@@ -187,6 +204,14 @@
         that:
           - firewall_clear_comment is changed
           - firewall_cleared_info.aliases[0].comment | default('') == ''
+          - firewall_cleared_info.aliases[0].cidr == "192.0.2.1"
+    - name: Restore a description before testing rename preservation
+      ansible.proxmox.proxmox_firewall_alias:
+        name: '{{ firewall_fixture_name }}'
+        scope: '{{ firewall_context.scope }}'
+        node: '{{ firewall_context.node | default(omit) }}'
+        vmid: '{{ firewall_context.vmid | default(omit) }}'
+        comment: Updated Ansible firewall fixture
     - name: Rename the existing definition natively
       ansible.proxmox.proxmox_firewall_alias:
         name: '{{ firewall_fixture_name }}'
@@ -210,6 +235,8 @@
         that:
           - firewall_renamed is changed
           - firewall_renamed_info.aliases | length == 1
+          - firewall_renamed_info.aliases[0].cidr == "192.0.2.1"
+          - firewall_renamed_info.aliases[0].comment == "Updated Ansible firewall fixture"
           - firewall_old_name.aliases == []
     - name: Reapply rename idempotently
       ansible.proxmox.proxmox_firewall_alias:

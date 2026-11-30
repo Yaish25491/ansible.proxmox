@@ -29,6 +29,9 @@ class FirewallApi:
         self.nodes = [{"node": "pve01"}, {"node": "pve02"}]
         self.guests = [{"node": "pve01", "type": "qemu", "vmid": 100}, {"node": "pve01", "type": "lxc", "vmid": 101}]
         self.extra_references = []
+        # pve-firewall d0a0238 requires cidr and resets omitted comments on PUT;
+        # 1bba92a makes cidr optional and preserves omitted comments.
+        self.alias_partial_updates = False
         self.get = Mock(side_effect=self._get)
         self.post = Mock(side_effect=self._post)
         self.put = Mock(side_effect=self._put)
@@ -142,6 +145,8 @@ class FirewallApi:
     def _put(self, path, **values):
         root, kind, parts = self._path(path)
         if kind == "aliases":
+            if not self.alias_partial_updates and "cidr" not in values:
+                raise ResourceException(400, "Bad Request", "cidr: property is missing and it is not optional")
             self._assert_digest(root + "/aliases", values)
             key = next(name for name in self.aliases[root] if name.lower() == parts[0].lower())
             target = values.get("rename", parts[0])
@@ -149,7 +154,7 @@ class FirewallApi:
             if "cidr" in values:
                 address = ipaddress.ip_interface(values["cidr"])
                 row["cidr"] = str(address.ip) if address.network.prefixlen == address.max_prefixlen else str(address)
-            self._comment(values, row)
+            self._comment(values if self.alias_partial_updates else {"comment": values.get("comment")}, row)
             self.aliases[root][target] = row
             return
         self._assert_digest(path.rsplit("/", 1)[0], values)
