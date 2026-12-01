@@ -31,6 +31,8 @@ action_groups:
     - proxmox_realm_info
     - proxmox_role
     - proxmox_role_info
+    - proxmox_sdn_vnet
+    - proxmox_sdn_vnet_info
     - proxmox_sdn_zone
     - proxmox_sdn_zone_info
     - proxmox_tfa

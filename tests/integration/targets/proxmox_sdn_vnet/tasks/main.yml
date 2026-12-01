@@ -1,0 +1,129 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Exercise EVPN and VLAN VNet action and information modules
+  module_defaults:
+    group/ansible.proxmox.proxmox:
+      api_host: "{{ proxmox_api_host }}"
+      api_port: "{{ proxmox_api_port | default(8006) }}"
+      api_user: "{{ proxmox_api_user | default(omit, true) }}"
+      api_password: "{{ proxmox_api_password | default(omit, true) }}"
+      api_otp: "{{ proxmox_api_otp | default(omit, true) }}"
+      api_token_id: "{{ proxmox_api_token_id | default(omit, true) }}"
+      api_token_secret: "{{ proxmox_api_token_secret | default(omit, true) }}"
+      ca_path: "{{ proxmox_ca_path | default(omit, true) }}"
+      validate_certs: "{{ proxmox_validate_certs | default(true) }}"
+  block:
+    - name: Do not claim fixtures before verifying their IDs are unused
+      ansible.builtin.set_fact:
+        sdn_vnet_cleanup_allowed: false
+
+    - name: Define unique zone, VNet and VNI fixtures
+      ansible.builtin.set_fact:
+        sdn_vnet_test_vrf_vni: "{{ integration_resource_ids[0] | int }}"
+        sdn_vnet_simple_zone: "s{{ integration_resource_ids[0] }}"
+        sdn_vnet_test_cases:
+          - vnet: "n{{ integration_resource_ids[0] }}"
+            zone: "e{{ integration_resource_ids[0] }}"
+            type: evpn
+            initial_tag: "{{ integration_resource_ids[1] | int }}"
+            updated_tag: "{{ integration_resource_ids[1] | int + 1 }}"
+            initial_vlanaware: false
+            updated_vlanaware: false
+          - vnet: "n{{ integration_resource_ids[1] }}"
+            zone: "v{{ integration_resource_ids[1] }}"
+            type: vlan
+            initial_tag: "{{ (integration_resource_ids[0] | int % 3000) + 100 }}"
+            updated_tag: "{{ (integration_resource_ids[0] | int % 3000) + 101 }}"
+            initial_vlanaware: true
+            updated_vlanaware: false
+
+    - name: Include the tagless destination in owned zone fixtures
+      ansible.builtin.set_fact:
+        sdn_vnet_zone_cases: "{{ sdn_vnet_test_cases + [{'zone': sdn_vnet_simple_zone, 'type': 'simple'}] }}"
+
+    - name: Read existing zones before claiming fixture IDs
+      ansible.proxmox.proxmox_sdn_zone_info:
+      register: sdn_vnet_zone_preflight
+
+    - name: Read existing VNets before claiming fixture IDs and VNIs
+      ansible.proxmox.proxmox_sdn_vnet_info:
+      register: sdn_vnet_preflight
+
+    - name: Require free fixture names and overlay VNIs
+      ansible.builtin.assert:
+        that:
+          - proxmox_sdn_vnet_evpn_controller | length > 0
+          - proxmox_sdn_vnet_vlan_bridge | length > 0
+          - >-
+            sdn_vnet_zone_cases | map(attribute='zone')
+            | intersect(sdn_vnet_zone_preflight.zones | map(attribute='zone') | list)
+            | length == 0
+          - >-
+            sdn_vnet_test_cases | map(attribute='vnet')
+            | intersect(sdn_vnet_preflight.vnets | map(attribute='vnet') | list)
+            | length == 0
+          - >-
+            sdn_vnet_test_vrf_vni | int not in
+            (sdn_vnet_zone_preflight.zones | map(attribute='vrf-vxlan')
+            | select('defined') | map('int') | list)
+          - >-
+            [sdn_vnet_test_cases[0].initial_tag | int,
+            sdn_vnet_test_cases[0].updated_tag | int]
+            | intersect(sdn_vnet_preflight.vnets | map(attribute='tag')
+            | select('defined') | map('int') | list) | length == 0
+        fail_msg: The EVPN controller, VLAN bridge and unused fixture IDs/VNIs are required.
+
+    - name: Claim only the verified fixtures for failure-safe cleanup
+      ansible.builtin.set_fact:
+        sdn_vnet_cleanup_allowed: true
+
+    - name: Create the prerequisite EVPN VLAN and simple zones
+      ansible.proxmox.proxmox_sdn_zone:
+        zone: "{{ item.zone }}"
+        type: "{{ item.type }}"
+        controller: "{{ proxmox_sdn_vnet_evpn_controller if item.type == 'evpn' else omit }}"
+        vrf_vxlan: "{{ sdn_vnet_test_vrf_vni if item.type == 'evpn' else omit }}"
+        bridge: "{{ proxmox_sdn_vnet_vlan_bridge if item.type == 'vlan' else omit }}"
+      loop: "{{ sdn_vnet_zone_cases }}"
+      loop_control:
+        label: "{{ item.zone }}"
+      register: sdn_vnet_zone_create
+
+    - name: Verify the prerequisite zones using independent reads
+      ansible.proxmox.proxmox_sdn_zone_info:
+        zone: "{{ item.zone }}"
+      loop: "{{ sdn_vnet_zone_cases }}"
+      loop_control:
+        label: "{{ item.zone }}"
+      register: sdn_vnet_zone_created_info
+
+    - name: Verify both zone action results and saved configuration
+      ansible.builtin.assert:
+        that:
+          - sdn_vnet_zone_create.results[index] is changed
+          - sdn_vnet_zone_create.results[index].zone.zone == item.zone
+          - sdn_vnet_zone_created_info.results[index] is not changed
+          - sdn_vnet_zone_created_info.results[index].zones | length == 1
+          - sdn_vnet_zone_created_info.results[index].zones[0].type == item.type
+          # The second zone write changes the shared configuration digest of the first zone.
+          - >-
+            (sdn_vnet_zone_create.results[index].zone | combine({'digest': none}))
+            == (sdn_vnet_zone_created_info.results[index].zones[0] | combine({'digest': none}))
+      loop: "{{ sdn_vnet_zone_cases }}"
+      loop_control:
+        index_var: index
+        label: "{{ item.zone }}"
+
+    - name: Exercise each VNet CRUD lifecycle
+      ansible.builtin.include_tasks: lifecycle.yml
+      loop: "{{ sdn_vnet_test_cases }}"
+      loop_control:
+        loop_var: sdn_vnet_case
+        label: "{{ sdn_vnet_case.vnet }}"
+
+  always:
+    - name: Remove and verify only claimed VNets and zones
+      ansible.builtin.include_tasks: cleanup.yml
+      when: sdn_vnet_cleanup_allowed | default(false)

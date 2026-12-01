@@ -129,6 +129,53 @@ class SdnZoneApi:
         del self.zones.records[self.zone]
 
 
+class SdnVnetsApi(SdnZonesApi):
+    """Model the VNet collection and individual configuration endpoints."""
+
+    def __init__(self):
+        super().__init__()
+        self.subnets = {}
+        self.subnets_error = None
+
+    def __call__(self, vnet):
+        return SdnVnetApi(self, vnet)
+
+    def post(self, **parameters):
+        self.writes.append(("POST", copy.deepcopy(parameters)))
+        record = dict(parameters, type="vnet", digest="digest-1")
+        record.pop("lock-token", None)
+        self.records[parameters["vnet"]] = record
+
+
+class SdnVnetApi(SdnZoneApi):
+    def __init__(self, vnets, vnet):
+        super().__init__(vnets, vnet)
+        self.subnets = SimpleNamespace(get=self._get_subnets)
+
+    def _get_subnets(self):
+        self.zones.reads.append(("SUBNETS", self.zone, {}))
+        if self.zones.subnets_error is not None:
+            raise self.zones.subnets_error
+        return copy.deepcopy(self.zones.subnets.get(self.zone, []))
+
+    def get(self, **parameters):
+        self.zones.reads.append(("GET", self.zone, parameters))
+        if self.zones.get_error is not None:
+            raise self.zones.get_error
+        if self.zone not in self.zones.records:
+            from proxmoxer.core import ResourceException
+            raise ResourceException(500, "Internal Server Error", "sdn vnet '{0}' does not exist".format(self.zone))
+        return copy.deepcopy(self.zones.records[self.zone])
+
+    def put(self, **parameters):
+        super().put(**parameters)
+        self.zones.records[self.zone].pop("lock-token", None)
+
+    def delete(self, **parameters):
+        self.zones.writes.append(("DELETE", self.zone, copy.deepcopy(parameters)))
+        del self.zones.records[self.zone]
+
+
 @pytest.fixture
 def pool_environment():
     """Build an isolated module/client/API with the real shared error handling."""
@@ -186,6 +233,23 @@ def sdn_zone_environment():
         client._api = api
         client.validate_pve_permissions = Mock()
         return module, client, api
+    return create
+
+
+@pytest.fixture
+def sdn_vnet_environment(sdn_zone_environment):
+    """Reuse SDN module/client error handling with stateful VNet endpoints."""
+    def create(check_mode=False, records=None, **parameters):
+        module, client, api = sdn_zone_environment(check_mode=check_mode, **parameters)
+        module.params.update({
+            "vnet": "prodnet", "zone": None, "alias": None, "tag": None,
+            "isolate_ports": None, "vlanaware": None, "lock_token": None,
+        })
+        module.params.update(parameters)
+        vnets = SdnVnetsApi()
+        vnets.records = copy.deepcopy(records or {})
+        api.cluster.sdn.vnets = vnets
+        return module, client, vnets
     return create
 
 

@@ -1,0 +1,57 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Remove only owned VNets before their zones
+  ansible.proxmox.proxmox_sdn_vnet:
+    vnet: "{{ item.vnet }}"
+    state: absent
+  loop: "{{ sdn_vnet_test_cases }}"
+  loop_control:
+    label: "{{ item.vnet }}"
+  register: sdn_vnet_cleanup_deletes
+  ignore_errors: true
+
+- name: Independently verify owned VNets were removed
+  ansible.proxmox.proxmox_sdn_vnet_info:
+    vnet: "{{ item.vnet }}"
+  loop: "{{ sdn_vnet_test_cases }}"
+  loop_control:
+    label: "{{ item.vnet }}"
+  register: sdn_vnet_cleanup_reads
+  ignore_errors: true
+
+- name: Remove only owned zones after their VNets
+  ansible.proxmox.proxmox_sdn_zone:
+    zone: "{{ item.zone }}"
+    type: "{{ item.type }}"
+    state: absent
+  loop: "{{ sdn_vnet_zone_cases }}"
+  loop_control:
+    label: "{{ item.zone }}"
+  register: sdn_vnet_zone_cleanup_deletes
+  ignore_errors: true
+
+- name: Independently verify owned zones were removed
+  ansible.proxmox.proxmox_sdn_zone_info:
+    zone: "{{ item.zone }}"
+  loop: "{{ sdn_vnet_zone_cases }}"
+  loop_control:
+    label: "{{ item.zone }}"
+  register: sdn_vnet_zone_cleanup_reads
+  ignore_errors: true
+
+- name: Require all owned fixtures to be absent after cleanup
+  ansible.builtin.assert:
+    that:
+      - sdn_vnet_cleanup_deletes is not failed
+      - sdn_vnet_cleanup_reads is not failed
+      - sdn_vnet_zone_cleanup_deletes is not failed
+      - sdn_vnet_zone_cleanup_reads is not failed
+      - >-
+        sdn_vnet_cleanup_reads.results | selectattr('vnets', 'defined')
+        | map(attribute='vnets') | flatten | length == 0
+      - >-
+        sdn_vnet_zone_cleanup_reads.results | selectattr('zones', 'defined')
+        | map(attribute='zones') | flatten | length == 0
+    fail_msg: Failed to remove and verify every owned VNet and zone fixture.

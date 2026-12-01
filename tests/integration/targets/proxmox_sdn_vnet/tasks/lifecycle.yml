@@ -1,0 +1,507 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Reject tagless VNet creation in real and check modes
+  ansible.proxmox.proxmox_sdn_vnet:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+    zone: "{{ sdn_vnet_case.zone }}"
+    state: present
+  check_mode: "{{ item }}"
+  loop: [false, true]
+  register: sdn_vnet_missing_tag_create
+  ignore_errors: true
+
+- name: Read VNet after rejected tagless creation
+  ansible.proxmox.proxmox_sdn_vnet_info:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+  register: sdn_vnet_after_missing_tag_create
+
+- name: Verify tagless creation was rejected without changing Proxmox
+  ansible.builtin.assert:
+    that:
+      - sdn_vnet_missing_tag_create.results | selectattr('failed', 'equalto', true) | list | length == 2
+      - sdn_vnet_missing_tag_create.results | map(attribute='msg') | select('search', 'tag is required') | list | length == 2
+      - sdn_vnet_after_missing_tag_create is not changed
+      - sdn_vnet_after_missing_tag_create.vnets == []
+
+- name: Predict creation of {{ sdn_vnet_case.vnet }}
+  ansible.proxmox.proxmox_sdn_vnet:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+    zone: "{{ sdn_vnet_case.zone }}"
+    alias: "Initial {{ sdn_vnet_case.type }} integration VNet"
+    tag: "{{ sdn_vnet_case.initial_tag }}"
+    isolate_ports: true
+    vlanaware: "{{ sdn_vnet_case.initial_vlanaware }}"
+    state: present
+  check_mode: true
+  register: sdn_vnet_create_check
+
+- name: Read VNet after predicted creation
+  ansible.proxmox.proxmox_sdn_vnet_info:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+  register: sdn_vnet_after_create_check
+
+- name: Verify predicted creation did not persist
+  ansible.builtin.assert:
+    that:
+      - sdn_vnet_create_check is changed
+      - sdn_vnet_create_check.vnet.vnet == sdn_vnet_case.vnet
+      - sdn_vnet_create_check.vnet.zone == sdn_vnet_case.zone
+      - sdn_vnet_create_check.vnet.tag | int == sdn_vnet_case.initial_tag | int
+      - sdn_vnet_create_check.vnet.alias == 'Initial ' ~ sdn_vnet_case.type ~ ' integration VNet'
+      - sdn_vnet_after_create_check is not changed
+      - sdn_vnet_after_create_check.vnets == []
+
+- name: Create VNet {{ sdn_vnet_case.vnet }}
+  ansible.proxmox.proxmox_sdn_vnet:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+    zone: "{{ sdn_vnet_case.zone }}"
+    alias: "Initial {{ sdn_vnet_case.type }} integration VNet"
+    tag: "{{ sdn_vnet_case.initial_tag }}"
+    isolate_ports: true
+    vlanaware: "{{ sdn_vnet_case.initial_vlanaware }}"
+    state: present
+  register: sdn_vnet_create
+
+- name: Read newly created VNet {{ sdn_vnet_case.vnet }}
+  ansible.proxmox.proxmox_sdn_vnet_info:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+  register: sdn_vnet_created_info
+
+- name: List VNets after creation without specifying a VNet ID
+  ansible.proxmox.proxmox_sdn_vnet_info:
+  register: sdn_vnet_created_list
+
+- name: Verify create action and independently read VNet
+  ansible.builtin.assert:
+    that:
+      - sdn_vnet_create is changed
+      - sdn_vnet_created_info is not changed
+      - sdn_vnet_created_list is not changed
+      - sdn_vnet_created_info.vnets | length == 1
+      - sdn_vnet_create.vnet == sdn_vnet_created_info.vnets[0]
+      - sdn_vnet_case.vnet in (sdn_vnet_created_list.vnets | map(attribute='vnet') | list)
+      - sdn_vnet_created_info.vnets[0].vnet == sdn_vnet_case.vnet
+      - sdn_vnet_created_info.vnets[0].zone == sdn_vnet_case.zone
+      - sdn_vnet_created_info.vnets[0].tag | int == sdn_vnet_case.initial_tag | int
+      - sdn_vnet_created_info.vnets[0]['isolate-ports'] | int == 1
+      - sdn_vnet_created_info.vnets[0].vlanaware | default(0) | int == sdn_vnet_case.initial_vlanaware | int
+
+- name: Repeat VNet creation to check idempotency
+  ansible.proxmox.proxmox_sdn_vnet:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+    zone: "{{ sdn_vnet_case.zone }}"
+    alias: "Initial {{ sdn_vnet_case.type }} integration VNet"
+    tag: "{{ sdn_vnet_case.initial_tag }}"
+    isolate_ports: true
+    vlanaware: "{{ sdn_vnet_case.initial_vlanaware }}"
+    state: present
+  register: sdn_vnet_create_repeat
+
+- name: Read VNet after repeated creation
+  ansible.proxmox.proxmox_sdn_vnet_info:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+  register: sdn_vnet_after_create_repeat
+
+- name: Verify repeated creation is idempotent
+  ansible.builtin.assert:
+    that:
+      - sdn_vnet_create_repeat is not changed
+      - sdn_vnet_create_repeat.vnet == sdn_vnet_after_create_repeat.vnets[0]
+      - sdn_vnet_after_create_repeat.vnets[0] == sdn_vnet_created_info.vnets[0]
+
+- name: Reject tag clearing in real and check modes
+  ansible.proxmox.proxmox_sdn_vnet:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+    tag: ""
+  check_mode: "{{ item }}"
+  loop: [false, true]
+  register: sdn_vnet_clear_tag
+  ignore_errors: true
+
+- name: Read VNet after rejected tag clear
+  ansible.proxmox.proxmox_sdn_vnet_info:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+  register: sdn_vnet_after_clear_tag
+
+- name: Verify tag could not be cleared and VNet is unchanged
+  ansible.builtin.assert:
+    that:
+      - sdn_vnet_clear_tag.results | selectattr('failed', 'equalto', true) | list | length == 2
+      - sdn_vnet_clear_tag.results | map(attribute='msg') | select('search', 'can only be cleared') | list | length == 2
+      - sdn_vnet_after_clear_tag is not changed
+      - sdn_vnet_after_clear_tag.vnets[0] == sdn_vnet_created_info.vnets[0]
+
+- name: Predict changes to VNet tag alias and bridge options
+  ansible.proxmox.proxmox_sdn_vnet:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+    tag: "{{ sdn_vnet_case.updated_tag }}"
+    alias: "Updated {{ sdn_vnet_case.type }} integration VNet"
+    isolate_ports: false
+    vlanaware: "{{ sdn_vnet_case.updated_vlanaware }}"
+  check_mode: true
+  register: sdn_vnet_update_check
+
+- name: Read VNet after predicted update
+  ansible.proxmox.proxmox_sdn_vnet_info:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+  register: sdn_vnet_after_update_check
+
+- name: Verify predicted update and preserved saved configuration
+  ansible.builtin.assert:
+    that:
+      - sdn_vnet_update_check is changed
+      - sdn_vnet_update_check.vnet.tag | int == sdn_vnet_case.updated_tag | int
+      - sdn_vnet_update_check.vnet.alias == 'Updated ' ~ sdn_vnet_case.type ~ ' integration VNet'
+      - sdn_vnet_update_check.vnet.zone == sdn_vnet_case.zone
+      - sdn_vnet_update_check.vnet.get('isolate-ports', 0) | int == 0
+      - sdn_vnet_update_check.vnet.get('vlanaware', 0) | int == sdn_vnet_case.updated_vlanaware | int
+      - sdn_vnet_after_update_check is not changed
+      - sdn_vnet_after_update_check.vnets[0] == sdn_vnet_created_info.vnets[0]
+
+- name: Update VNet {{ sdn_vnet_case.vnet }}
+  ansible.proxmox.proxmox_sdn_vnet:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+    tag: "{{ sdn_vnet_case.updated_tag }}"
+    alias: "Updated {{ sdn_vnet_case.type }} integration VNet"
+    isolate_ports: false
+    vlanaware: "{{ sdn_vnet_case.updated_vlanaware }}"
+  register: sdn_vnet_update
+
+- name: Read updated VNet {{ sdn_vnet_case.vnet }}
+  ansible.proxmox.proxmox_sdn_vnet_info:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+  register: sdn_vnet_updated_info
+
+- name: Verify update action and independently read VNet
+  ansible.builtin.assert:
+    that:
+      - sdn_vnet_update is changed
+      - sdn_vnet_updated_info is not changed
+      - sdn_vnet_updated_info.vnets | length == 1
+      - sdn_vnet_update.vnet == sdn_vnet_updated_info.vnets[0]
+      - sdn_vnet_updated_info.vnets[0].tag | int == sdn_vnet_case.updated_tag | int
+      - sdn_vnet_updated_info.vnets[0].alias == 'Updated ' ~ sdn_vnet_case.type ~ ' integration VNet'
+      - sdn_vnet_updated_info.vnets[0].zone == sdn_vnet_case.zone
+      - sdn_vnet_updated_info.vnets[0].get('isolate-ports', 0) | int == 0
+      - sdn_vnet_updated_info.vnets[0].get('vlanaware', 0) | int == sdn_vnet_case.updated_vlanaware | int
+
+- name: Repeat VNet update to check idempotency
+  ansible.proxmox.proxmox_sdn_vnet:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+    tag: "{{ sdn_vnet_case.updated_tag }}"
+    alias: "Updated {{ sdn_vnet_case.type }} integration VNet"
+    isolate_ports: false
+    vlanaware: "{{ sdn_vnet_case.updated_vlanaware }}"
+  register: sdn_vnet_update_repeat
+
+- name: Read VNet after repeated update
+  ansible.proxmox.proxmox_sdn_vnet_info:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+  register: sdn_vnet_after_update_repeat
+
+- name: Verify repeated update is idempotent
+  ansible.builtin.assert:
+    that:
+      - sdn_vnet_update_repeat is not changed
+      - sdn_vnet_update_repeat.vnet == sdn_vnet_after_update_repeat.vnets[0]
+      - sdn_vnet_after_update_repeat.vnets[0] == sdn_vnet_updated_info.vnets[0]
+
+- name: Select the other zone and a compatible tag for the VNet move
+  ansible.builtin.set_fact:
+    sdn_vnet_move_zone: "{{ sdn_vnet_test_cases[1].zone if sdn_vnet_case.type == 'evpn' else sdn_vnet_test_cases[0].zone }}"
+    sdn_vnet_move_tag: "{{ sdn_vnet_test_cases[1].initial_tag if sdn_vnet_case.type == 'evpn' else sdn_vnet_test_cases[0].updated_tag }}"
+
+- name: Predict moving the subnet-free VNet to the other zone
+  ansible.proxmox.proxmox_sdn_vnet:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+    zone: "{{ sdn_vnet_move_zone }}"
+    tag: "{{ sdn_vnet_move_tag }}"
+  check_mode: true
+  register: sdn_vnet_move_check
+
+- name: Read VNet after predicted zone move
+  ansible.proxmox.proxmox_sdn_vnet_info:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+  register: sdn_vnet_after_move_check
+
+- name: Verify zone move prediction did not change saved configuration
+  ansible.builtin.assert:
+    that:
+      - sdn_vnet_move_check is changed
+      - sdn_vnet_move_check.vnet.zone == sdn_vnet_move_zone
+      - sdn_vnet_move_check.vnet.tag | int == sdn_vnet_move_tag | int
+      - sdn_vnet_after_move_check is not changed
+      - sdn_vnet_after_move_check.vnets[0] == sdn_vnet_updated_info.vnets[0]
+
+- name: Move the subnet-free VNet to the other zone
+  ansible.proxmox.proxmox_sdn_vnet:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+    zone: "{{ sdn_vnet_move_zone }}"
+    tag: "{{ sdn_vnet_move_tag }}"
+  register: sdn_vnet_move
+
+- name: Read VNet after changing its zone
+  ansible.proxmox.proxmox_sdn_vnet_info:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+  register: sdn_vnet_moved_info
+
+- name: Verify zone move result and independently read configuration
+  ansible.builtin.assert:
+    that:
+      - sdn_vnet_move is changed
+      - sdn_vnet_moved_info is not changed
+      - sdn_vnet_moved_info.vnets | length == 1
+      - sdn_vnet_move.vnet == sdn_vnet_moved_info.vnets[0]
+      - sdn_vnet_moved_info.vnets[0].zone == sdn_vnet_move_zone
+      - sdn_vnet_moved_info.vnets[0].tag | int == sdn_vnet_move_tag | int
+      - sdn_vnet_moved_info.vnets[0].alias == sdn_vnet_updated_info.vnets[0].alias
+
+- name: Repeat zone move to check idempotency
+  ansible.proxmox.proxmox_sdn_vnet:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+    zone: "{{ sdn_vnet_move_zone }}"
+    tag: "{{ sdn_vnet_move_tag }}"
+  register: sdn_vnet_move_repeat
+
+- name: Read VNet after repeated zone move
+  ansible.proxmox.proxmox_sdn_vnet_info:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+  register: sdn_vnet_after_move_repeat
+
+- name: Verify repeated zone move is idempotent
+  ansible.builtin.assert:
+    that:
+      - sdn_vnet_move_repeat is not changed
+      - sdn_vnet_move_repeat.vnet == sdn_vnet_after_move_repeat.vnets[0]
+      - sdn_vnet_after_move_repeat.vnets[0] == sdn_vnet_moved_info.vnets[0]
+
+- name: Predict moving the tagged VNet to a simple zone without a tag
+  ansible.proxmox.proxmox_sdn_vnet:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+    zone: "{{ sdn_vnet_simple_zone }}"
+    tag: ""
+  check_mode: true
+  register: sdn_vnet_tagless_move_check
+  when: sdn_vnet_case.type == 'evpn'
+
+- name: Read VNet after predicted tagless move
+  ansible.proxmox.proxmox_sdn_vnet_info:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+  register: sdn_vnet_after_tagless_move_check
+  when: sdn_vnet_case.type == 'evpn'
+
+- name: Verify predicted tag removal and preserved saved configuration
+  ansible.builtin.assert:
+    that:
+      - sdn_vnet_tagless_move_check is changed
+      - sdn_vnet_tagless_move_check.vnet.zone == sdn_vnet_simple_zone
+      - "'tag' not in sdn_vnet_tagless_move_check.vnet"
+      - sdn_vnet_after_tagless_move_check is not changed
+      - sdn_vnet_after_tagless_move_check.vnets[0] == sdn_vnet_moved_info.vnets[0]
+  when: sdn_vnet_case.type == 'evpn'
+
+- name: Move VNet to the simple zone and remove its tag in one update
+  ansible.proxmox.proxmox_sdn_vnet:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+    zone: "{{ sdn_vnet_simple_zone }}"
+    tag: ""
+  register: sdn_vnet_tagless_move
+  when: sdn_vnet_case.type == 'evpn'
+
+- name: Read the VNet in its new simple zone
+  ansible.proxmox.proxmox_sdn_vnet_info:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+  register: sdn_vnet_tagless_info
+  when: sdn_vnet_case.type == 'evpn'
+
+- name: Verify tagless move action and independently read configuration
+  ansible.builtin.assert:
+    that:
+      - sdn_vnet_tagless_move is changed
+      - sdn_vnet_tagless_info is not changed
+      - sdn_vnet_tagless_info.vnets | length == 1
+      - sdn_vnet_tagless_move.vnet == sdn_vnet_tagless_info.vnets[0]
+      - sdn_vnet_tagless_info.vnets[0].zone == sdn_vnet_simple_zone
+      - "'tag' not in sdn_vnet_tagless_info.vnets[0]"
+  when: sdn_vnet_case.type == 'evpn'
+
+- name: Repeat tagless move to check idempotency
+  ansible.proxmox.proxmox_sdn_vnet:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+    zone: "{{ sdn_vnet_simple_zone }}"
+    tag: ""
+  register: sdn_vnet_tagless_move_repeat
+  when: sdn_vnet_case.type == 'evpn'
+
+- name: Read VNet after repeated tagless move
+  ansible.proxmox.proxmox_sdn_vnet_info:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+  register: sdn_vnet_after_tagless_move_repeat
+  when: sdn_vnet_case.type == 'evpn'
+
+- name: Verify repeated tagless move is idempotent
+  ansible.builtin.assert:
+    that:
+      - sdn_vnet_tagless_move_repeat is not changed
+      - sdn_vnet_tagless_move_repeat.vnet == sdn_vnet_after_tagless_move_repeat.vnets[0]
+      - sdn_vnet_after_tagless_move_repeat.vnets[0] == sdn_vnet_tagless_info.vnets[0]
+  when: sdn_vnet_case.type == 'evpn'
+
+- name: Reject moving a tagless VNet to EVPN without a VNI in real and check modes
+  ansible.proxmox.proxmox_sdn_vnet:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+    zone: "{{ sdn_vnet_case.zone }}"
+  check_mode: "{{ item }}"
+  loop: [false, true]
+  register: sdn_vnet_missing_move_tag
+  ignore_errors: true
+  when: sdn_vnet_case.type == 'evpn'
+
+- name: Read tagless VNet after rejected move
+  ansible.proxmox.proxmox_sdn_vnet_info:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+  register: sdn_vnet_after_missing_move_tag
+  when: sdn_vnet_case.type == 'evpn'
+
+- name: Verify rejected EVPN move left the VNet unchanged
+  ansible.builtin.assert:
+    that:
+      - sdn_vnet_missing_move_tag.results | selectattr('failed', 'equalto', true) | list | length == 2
+      - sdn_vnet_missing_move_tag.results | map(attribute='msg') | select('search', 'tag is required when moving') | list | length == 2
+      - sdn_vnet_after_missing_move_tag is not changed
+      - sdn_vnet_after_missing_move_tag.vnets[0] == sdn_vnet_tagless_info.vnets[0]
+  when: sdn_vnet_case.type == 'evpn'
+
+- name: Predict moving the tagless VNet back to EVPN with a VNI
+  ansible.proxmox.proxmox_sdn_vnet:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+    zone: "{{ sdn_vnet_case.zone }}"
+    tag: "{{ sdn_vnet_case.updated_tag }}"
+  check_mode: true
+  register: sdn_vnet_return_move_check
+  when: sdn_vnet_case.type == 'evpn'
+
+- name: Read VNet after predicted return to EVPN
+  ansible.proxmox.proxmox_sdn_vnet_info:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+  register: sdn_vnet_after_return_move_check
+  when: sdn_vnet_case.type == 'evpn'
+
+- name: Verify predicted return move did not persist
+  ansible.builtin.assert:
+    that:
+      - sdn_vnet_return_move_check is changed
+      - sdn_vnet_return_move_check.vnet.zone == sdn_vnet_case.zone
+      - sdn_vnet_return_move_check.vnet.tag | int == sdn_vnet_case.updated_tag | int
+      - sdn_vnet_after_return_move_check is not changed
+      - sdn_vnet_after_return_move_check.vnets[0] == sdn_vnet_tagless_info.vnets[0]
+  when: sdn_vnet_case.type == 'evpn'
+
+- name: Move the tagless VNet back to EVPN and assign its VNI
+  ansible.proxmox.proxmox_sdn_vnet:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+    zone: "{{ sdn_vnet_case.zone }}"
+    tag: "{{ sdn_vnet_case.updated_tag }}"
+  register: sdn_vnet_return_move
+  when: sdn_vnet_case.type == 'evpn'
+
+- name: Independently read VNet after return to EVPN
+  ansible.proxmox.proxmox_sdn_vnet_info:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+  register: sdn_vnet_returned_info
+  when: sdn_vnet_case.type == 'evpn'
+
+- name: Verify return move action and saved configuration
+  ansible.builtin.assert:
+    that:
+      - sdn_vnet_return_move is changed
+      - sdn_vnet_returned_info is not changed
+      - sdn_vnet_returned_info.vnets | length == 1
+      - sdn_vnet_return_move.vnet == sdn_vnet_returned_info.vnets[0]
+      - sdn_vnet_returned_info.vnets[0].zone == sdn_vnet_case.zone
+      - sdn_vnet_returned_info.vnets[0].tag | int == sdn_vnet_case.updated_tag | int
+  when: sdn_vnet_case.type == 'evpn'
+
+- name: Repeat move back to EVPN to check idempotency
+  ansible.proxmox.proxmox_sdn_vnet:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+    zone: "{{ sdn_vnet_case.zone }}"
+    tag: "{{ sdn_vnet_case.updated_tag }}"
+  register: sdn_vnet_return_move_repeat
+  when: sdn_vnet_case.type == 'evpn'
+
+- name: Read VNet after repeated return move
+  ansible.proxmox.proxmox_sdn_vnet_info:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+  register: sdn_vnet_after_return_move_repeat
+  when: sdn_vnet_case.type == 'evpn'
+
+- name: Verify repeated return move is idempotent
+  ansible.builtin.assert:
+    that:
+      - sdn_vnet_return_move_repeat is not changed
+      - sdn_vnet_return_move_repeat.vnet == sdn_vnet_after_return_move_repeat.vnets[0]
+      - sdn_vnet_after_return_move_repeat.vnets[0] == sdn_vnet_returned_info.vnets[0]
+  when: sdn_vnet_case.type == 'evpn'
+
+- name: Predict deletion of VNet {{ sdn_vnet_case.vnet }}
+  ansible.proxmox.proxmox_sdn_vnet:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+    state: absent
+  check_mode: true
+  register: sdn_vnet_delete_check
+
+- name: Read VNet after predicted deletion
+  ansible.proxmox.proxmox_sdn_vnet_info:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+  register: sdn_vnet_after_delete_check
+
+- name: Verify deletion prediction and unchanged VNet
+  ansible.builtin.assert:
+    that:
+      - sdn_vnet_delete_check is changed
+      - sdn_vnet_delete_check.vnet is none
+      - >-
+        sdn_vnet_after_delete_check.vnets[0] ==
+        (sdn_vnet_returned_info.vnets[0] if sdn_vnet_case.type == 'evpn'
+        else sdn_vnet_moved_info.vnets[0])
+
+- name: Delete VNet {{ sdn_vnet_case.vnet }}
+  ansible.proxmox.proxmox_sdn_vnet:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+    state: absent
+  register: sdn_vnet_delete
+
+- name: Read VNet after deletion
+  ansible.proxmox.proxmox_sdn_vnet_info:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+  register: sdn_vnet_after_delete
+
+- name: Verify delete action and independently confirmed absence
+  ansible.builtin.assert:
+    that:
+      - sdn_vnet_delete is changed
+      - sdn_vnet_delete.vnet is none
+      - sdn_vnet_after_delete is not changed
+      - sdn_vnet_after_delete.vnets == []
+
+- name: Repeat VNet deletion to check idempotency
+  ansible.proxmox.proxmox_sdn_vnet:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+    state: absent
+  register: sdn_vnet_delete_repeat
+
+- name: Read VNet after repeated deletion
+  ansible.proxmox.proxmox_sdn_vnet_info:
+    vnet: "{{ sdn_vnet_case.vnet }}"
+  register: sdn_vnet_after_delete_repeat
+
+- name: Verify repeated deletion is idempotent
+  ansible.builtin.assert:
+    that:
+      - sdn_vnet_delete_repeat is not changed
+      - sdn_vnet_delete_repeat.vnet is none
+      - sdn_vnet_after_delete_repeat is not changed
+      - sdn_vnet_after_delete_repeat.vnets == []
