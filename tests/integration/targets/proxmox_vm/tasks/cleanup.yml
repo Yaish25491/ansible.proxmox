@@ -1,7 +1,7 @@
 ---
 - name: Remove integration test VMs
   ansible.proxmox.proxmox_vm:
-    api_timeout: "{{ proxmox_api_timeout | default(30) }}"
+    api_timeout: "{{ proxmox_api_timeout | default(30, true) }}"
     node: "{{ proxmox_node }}"
     task_timeout: 900
     vmid: "{{ item }}"

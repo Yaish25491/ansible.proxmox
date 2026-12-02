@@ -11,8 +11,9 @@
     group/ansible.proxmox.proxmox: &tfa_connection_defaults
       api_host: '{{ proxmox_api_host }}'
       api_port: '{{ proxmox_api_port | default(8006) }}'
-      api_user: root@pam
-      api_password: '{{ proxmox_api_password | default(omit) }}'
+      api_timeout: '{{ proxmox_api_timeout | default(omit, true) }}'
+      api_user: '{{ proxmox_api_user_root | default(omit, true) }}'
+      api_password: '{{ proxmox_api_password | default(omit, true) }}'
       ca_path: '{{ proxmox_ca_path | default(omit, true) }}'
       validate_certs: '{{ proxmox_validate_certs | default(true) }}'
     proxmox_tfa_realm_fixture: *tfa_connection_defaults

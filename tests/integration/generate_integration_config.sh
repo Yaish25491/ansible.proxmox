@@ -8,19 +8,29 @@ OUTPUT="${SCRIPT_DIR}/integration_config.yml"
 
 : "${PROXMOX_HOST:?PROXMOX_HOST must be set}"
 
-if [[ -n "${PROXMOX_PASSWORD:-}" && ( -n "${PROXMOX_TOKEN_ID:-}" || -n "${PROXMOX_TOKEN_SECRET:-}" ) ]]; then
-    echo "PROXMOX_PASSWORD cannot be combined with PROXMOX_TOKEN_ID or PROXMOX_TOKEN_SECRET." >&2
-    exit 1
+if [[ -n "${PROXMOX_USER_ROOT:-}" || -n "${PROXMOX_PASSWORD:-}" ]]; then
+    if [[ -z "${PROXMOX_USER_ROOT:-}" || -z "${PROXMOX_PASSWORD:-}" ]]; then
+        echo "Set both PROXMOX_USER_ROOT and PROXMOX_PASSWORD for password authentication." >&2
+        exit 1
+    fi
 fi
 
-if [[ -z "${PROXMOX_PASSWORD:-}" && ( -z "${PROXMOX_TOKEN_ID:-}" || -z "${PROXMOX_TOKEN_SECRET:-}" ) ]]; then
-    echo "Set PROXMOX_PASSWORD or both PROXMOX_TOKEN_ID and PROXMOX_TOKEN_SECRET." >&2
+if [[ -n "${PROXMOX_USER:-}" || -n "${PROXMOX_TOKEN_ID:-}" || -n "${PROXMOX_TOKEN_SECRET:-}" ]]; then
+    if [[ -z "${PROXMOX_USER:-}" || -z "${PROXMOX_TOKEN_ID:-}" || -z "${PROXMOX_TOKEN_SECRET:-}" ]]; then
+        echo "Set PROXMOX_USER, PROXMOX_TOKEN_ID, and PROXMOX_TOKEN_SECRET for token authentication." >&2
+        exit 1
+    fi
+fi
+
+if [[ -z "${PROXMOX_PASSWORD:-}" && -z "${PROXMOX_TOKEN_ID:-}" ]]; then
+    echo "Set root password credentials, token credentials, or both." >&2
     exit 1
 fi
 
 export PROXMOX_PORT="${PROXMOX_PORT:-8006}"
 export PROXMOX_CA_PATH="${PROXMOX_CA_PATH:-}"
 export PROXMOX_USER="${PROXMOX_USER:-}"
+export PROXMOX_USER_ROOT="${PROXMOX_USER_ROOT:-}"
 export PROXMOX_PASSWORD="${PROXMOX_PASSWORD:-}"
 export PROXMOX_TOKEN_ID="${PROXMOX_TOKEN_ID:-}"
 export PROXMOX_TOKEN_SECRET="${PROXMOX_TOKEN_SECRET:-}"
@@ -38,6 +48,7 @@ variables = (
     "PROXMOX_PORT",
     "PROXMOX_CA_PATH",
     "PROXMOX_USER",
+    "PROXMOX_USER_ROOT",
     "PROXMOX_PASSWORD",
     "PROXMOX_TOKEN_ID",
     "PROXMOX_TOKEN_SECRET",

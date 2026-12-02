@@ -2,6 +2,7 @@
 proxmox_api_host: ${PROXMOX_HOST}
 proxmox_api_port: ${PROXMOX_PORT}
 proxmox_api_user: ${PROXMOX_USER}
+proxmox_api_user_root: ${PROXMOX_USER_ROOT}
 proxmox_api_password: ${PROXMOX_PASSWORD}
 proxmox_api_token_id: ${PROXMOX_TOKEN_ID}
 proxmox_api_token_secret: ${PROXMOX_TOKEN_SECRET}

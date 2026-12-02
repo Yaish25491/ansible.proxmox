@@ -85,7 +85,7 @@
 
 - name: Change full VM name while running using hotplug  # noqa: args[module]
   ansible.proxmox.proxmox_vm: &vm_hotplug_args
-    api_timeout: "{{ proxmox_api_timeout | default(30) }}"
+    api_timeout: "{{ proxmox_api_timeout | default(30, true) }}"
     node: "{{ proxmox_node }}"
     task_timeout: 900
     vmid: "{{ vmid_full }}"

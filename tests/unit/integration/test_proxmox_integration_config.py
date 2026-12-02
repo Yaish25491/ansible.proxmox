@@ -23,29 +23,42 @@ def test_generated_config_preserves_credentials_with_template_like_values(tmp_pa
         shutil.copyfile(SOURCE / name, tmp_path / name)
     env = {key: value for key, value in os.environ.items() if not key.startswith("PROXMOX_")}
     secret = 'EXAMPLE: "quoted"\nmultiline $value ${PROXMOX_TOKEN_ID}'
-    env.update(PROXMOX_HOST="pve.example.com", PROXMOX_USER="root@pam")
+    env.update(PROXMOX_HOST="pve.example.com")
     if password_auth:
-        env["PROXMOX_PASSWORD"] = secret
+        env.update(PROXMOX_USER_ROOT="root@pam", PROXMOX_PASSWORD=secret)
     else:
-        env.update(PROXMOX_TOKEN_ID="automation", PROXMOX_TOKEN_SECRET=secret)
+        env.update(PROXMOX_USER="automation@pve", PROXMOX_TOKEN_ID="automation", PROXMOX_TOKEN_SECRET=secret)
     process = subprocess.run(["bash", str(tmp_path / "generate_integration_config.sh")], env=env, capture_output=True, text=True, check=False)
     assert process.returncode == 0
     assert process.stdout == ""
     assert secret not in process.stderr
     config = yaml.safe_load((tmp_path / "integration_config.yml").read_text())
+    assert config["proxmox_api_user"] == ("" if password_auth else "automation@pve")
+    assert config["proxmox_api_user_root"] == ("root@pam" if password_auth else "")
     assert config["proxmox_api_password"] == (secret if password_auth else "")
     assert config["proxmox_api_token_secret"] == ("" if password_auth else secret)
 
 
-def test_generator_refuses_mixed_password_and_token_credentials_before_writing(tmp_path):
+def test_generator_accepts_both_authentication_credential_sets(tmp_path):
     for name in ("generate_integration_config.sh", "integration_config.yml.tpl"):
         shutil.copyfile(SOURCE / name, tmp_path / name)
     env = {key: value for key, value in os.environ.items() if not key.startswith("PROXMOX_")}
-    env.update(PROXMOX_HOST="pve.example.com", PROXMOX_PASSWORD="EXAMPLE-secret",
-               PROXMOX_TOKEN_ID="automation", PROXMOX_TOKEN_SECRET="EXAMPLE-token")
+    env.update(
+        PROXMOX_HOST="pve.example.com",
+        PROXMOX_USER="automation@pve",
+        PROXMOX_USER_ROOT="root@pam",
+        PROXMOX_PASSWORD="EXAMPLE-secret",
+        PROXMOX_TOKEN_ID="automation",
+        PROXMOX_TOKEN_SECRET="EXAMPLE-token",
+    )
     process = subprocess.run(["bash", str(tmp_path / "generate_integration_config.sh")], env=env, capture_output=True, text=True, check=False)
-    assert process.returncode == 1
-    assert "cannot be combined" in process.stderr
+    assert process.returncode == 0
+    assert process.stdout == ""
     assert "EXAMPLE-secret" not in process.stderr
     assert "EXAMPLE-token" not in process.stderr
-    assert not (tmp_path / "integration_config.yml").exists()
+    config = yaml.safe_load((tmp_path / "integration_config.yml").read_text())
+    assert config["proxmox_api_user"] == "automation@pve"
+    assert config["proxmox_api_user_root"] == "root@pam"
+    assert config["proxmox_api_password"] == "EXAMPLE-secret"
+    assert config["proxmox_api_token_id"] == "automation"
+    assert config["proxmox_api_token_secret"] == "EXAMPLE-token"
