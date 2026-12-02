@@ -100,9 +100,11 @@ jobs:
           make generate-integration-config
         env:
           PROXMOX_HOST: ${{ secrets.PROXMOX_HOST }}
+          PROXMOX_PASSWORD: ${{ secrets.PROXMOX_PASSWORD }}
           PROXMOX_TOKEN_ID: ${{ secrets.PROXMOX_TOKEN_ID }}
           PROXMOX_TOKEN_SECRET: ${{ secrets.PROXMOX_TOKEN_SECRET }}
           PROXMOX_USER: ${{ secrets.PROXMOX_USER }}
+          PROXMOX_USER_ROOT: ${{ secrets.PROXMOX_USER_ROOT }}
           PROXMOX_VALIDATE_CERTS: ${{ secrets.PROXMOX_VALIDATE_CERTS }}
           PROXMOX_CA_PATH: ${{ secrets.PROXMOX_CA_PATH }}
 
@@ -143,7 +145,6 @@ jobs:
         env:
           ANSIBLE_COLLECTIONS_PATH: ${{ github.workspace }}
           ANSIBLE_VERSION: ${{ matrix.ansible_version }}
-          PROXMOX_PASSWORD: ${{ secrets.PROXMOX_PASSWORD }}
         run: |
           set -euo pipefail
           source "${INTEGRATION_VENV}/bin/activate"
