@@ -1,0 +1,31 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Read pve02 pending changes before the final revert
+  ansible.proxmox.proxmox_node_network_info:
+    node: "{{ network_test_node }}"
+  register: network_before_final_revert
+
+- name: Revert all staged node network changes after testing
+  ansible.proxmox.proxmox_node_network:
+    node: "{{ network_test_node }}"
+    state: reverted
+  register: network_final_revert
+
+- name: Independently read pve02 after the final revert
+  ansible.proxmox.proxmox_node_network_info:
+    node: "{{ network_test_node }}"
+  register: network_after_final_revert
+
+- name: Assert final revert action and independent reset state
+  ansible.builtin.assert:
+    that:
+      - network_before_final_revert is not changed
+      - (network_final_revert is changed) == (network_before_final_revert.changes | trim | length > 0)
+      - network_after_final_revert is not changed
+      - network_after_final_revert.changes | trim == ''
+      - >-
+        network_test_ifaces
+        | intersect(network_after_final_revert.interfaces | map(attribute='iface') | list)
+        | length == 0

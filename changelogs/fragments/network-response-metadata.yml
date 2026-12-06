@@ -1,2 +1,2 @@
 minor_changes:
-  - Shared API client - added response-envelope reads that preserve native metadata while reusing authentication, TLS and structured API errors.
+  - Proxmox node network modules - added network-specific response-envelope reads that preserve native metadata while reusing authentication, TLS and structured API errors.

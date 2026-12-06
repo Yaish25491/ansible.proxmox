@@ -1,0 +1,263 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Select create parameters for {{ network_case.iface }}
+  ansible.builtin.set_fact:
+    network_action_values: "{{ network_case['create'] }}"
+
+- name: Predict creation of {{ network_case.iface }}
+  ansible.proxmox.proxmox_node_network: &network_action_arguments
+    node: "{{ network_test_node }}"
+    iface: "{{ network_case.iface }}"
+    type: "{{ network_case.type }}"
+    state: present
+    bridge_ports: "{{ network_action_values.bridge_ports | default(omit) }}"
+    bridge_vlan_aware: "{{ network_action_values.bridge_vlan_aware | default(omit) }}"
+    bridge_vids: "{{ network_action_values.bridge_vids | default(omit) }}"
+    bond_mode: "{{ network_action_values.bond_mode | default(omit) }}"
+    slaves: "{{ network_action_values.slaves | default(omit) }}"
+    bond_primary: "{{ network_action_values.bond_primary | default(omit) }}"
+    bond_xmit_hash_policy: "{{ network_action_values.bond_xmit_hash_policy | default(omit) }}"
+    vlan_raw_device: "{{ network_action_values.vlan_raw_device | default(omit) }}"
+    vlan_id: "{{ network_action_values.vlan_id | default(omit) }}"
+    address: "{{ network_action_values.address | default(omit) }}"
+    netmask: "{{ network_action_values.netmask | default(omit) }}"
+    cidr: "{{ network_action_values.cidr | default(omit) }}"
+    gateway: "{{ network_action_values.gateway | default(omit) }}"
+    address6: "{{ network_action_values.address6 | default(omit) }}"
+    netmask6: "{{ network_action_values.netmask6 | default(omit) }}"
+    cidr6: "{{ network_action_values.cidr6 | default(omit) }}"
+    gateway6: "{{ network_action_values.gateway6 | default(omit) }}"
+    mtu: "{{ network_action_values.mtu | default(omit) }}"
+    autostart: "{{ network_action_values.autostart | default(omit) }}"
+    comments: "{{ network_action_values.comments | default(omit) }}"
+    vrf: "{{ network_action_values.vrf | default(omit) }}"
+    ip_forward: "{{ network_action_values.ip_forward | default(omit) }}"
+    ovs_ports: "{{ network_action_values.ovs_ports | default(omit) }}"
+    ovs_bonds: "{{ network_action_values.ovs_bonds | default(omit) }}"
+    ovs_tag: "{{ network_action_values.ovs_tag | default(omit) }}"
+    ovs_bridge: "{{ network_action_values.ovs_bridge | default(omit) }}"
+    ovs_options: "{{ network_action_values.ovs_options | default(omit) }}"
+    reset: "{{ network_action_values.reset | default(omit) }}"
+  check_mode: true
+  register: network_create_check
+
+- name: Independently verify check-mode creation did not persist
+  ansible.proxmox.proxmox_node_network_info:
+    node: "{{ network_test_node }}"
+    iface: "{{ network_case.iface }}"
+  register: network_after_create_check
+
+- name: Assert predicted create action and independent absence
+  ansible.builtin.assert:
+    that:
+      - network_create_check is changed
+      - network_create_check.interface.iface == network_case.iface
+      - network_create_check.interface.type == network_case.type
+      - network_after_create_check is not changed
+      - network_after_create_check.interfaces == []
+
+- name: Create {{ network_case.iface }}
+  ansible.proxmox.proxmox_node_network: *network_action_arguments
+  register: network_create
+
+- name: Independently read interface after creation {{ network_case.iface }}
+  ansible.proxmox.proxmox_node_network_info:
+    node: "{{ network_test_node }}"
+    iface: "{{ network_case.iface }}"
+  register: network_created_info
+
+- name: Assert create action and independent configuration read
+  ansible.builtin.assert:
+    that:
+      - network_create is changed
+      - network_created_info is not changed
+      - network_created_info.interfaces | length == 1
+      - network_create.interface.iface == network_created_info.interfaces[0].iface
+      - network_create.interface.type == network_created_info.interfaces[0].type
+
+- name: Assert requested create values in both outputs {{ network_case.iface }}
+  ansible.builtin.assert:
+    that:
+      - >-
+        (
+          network_create.interface.get(item.key, network_test_expected_defaults.get(item.key, none)) | int
+          if item.key in network_test_integer_fields
+          else network_create.interface.get(item.key, network_test_expected_defaults.get(item.key, none)) | trim
+          if item.key == 'comments'
+          else network_create.interface.get(item.key, network_test_expected_defaults.get(item.key, none))
+        ) == item.value
+      - >-
+        (
+          network_created_info.interfaces[0].get(item.key, network_test_expected_defaults.get(item.key, none)) | int
+          if item.key in network_test_integer_fields
+          else network_created_info.interfaces[0].get(item.key, network_test_expected_defaults.get(item.key, none)) | trim
+          if item.key == 'comments'
+          else network_created_info.interfaces[0].get(item.key, network_test_expected_defaults.get(item.key, none))
+        ) == item.value
+  loop: "{{ network_case.expected_create | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+
+- name: Repeat create to verify idempotency {{ network_case.iface }}
+  ansible.proxmox.proxmox_node_network: *network_action_arguments
+  register: network_create_repeat
+
+- name: Independently read interface after repeated create {{ network_case.iface }}
+  ansible.proxmox.proxmox_node_network_info:
+    node: "{{ network_test_node }}"
+    iface: "{{ network_case.iface }}"
+  register: network_after_create_repeat
+
+- name: Assert repeated create is idempotent in both module outputs
+  ansible.builtin.assert:
+    that:
+      - network_create_repeat is not changed
+      - network_after_create_repeat is not changed
+      - network_create_repeat.interface.iface == network_after_create_repeat.interfaces[0].iface
+      - network_create_repeat.interface.type == network_after_create_repeat.interfaces[0].type
+
+- name: Assert repeated create retained requested values {{ network_case.iface }}
+  ansible.builtin.assert:
+    that:
+      - >-
+        (
+          network_create_repeat.interface.get(item.key, network_test_expected_defaults.get(item.key, none)) | int
+          if item.key in network_test_integer_fields
+          else network_create_repeat.interface.get(item.key, network_test_expected_defaults.get(item.key, none)) | trim
+          if item.key == 'comments'
+          else network_create_repeat.interface.get(item.key, network_test_expected_defaults.get(item.key, none))
+        ) == item.value
+      - >-
+        (
+          network_after_create_repeat.interfaces[0].get(item.key, network_test_expected_defaults.get(item.key, none)) | int
+          if item.key in network_test_integer_fields
+          else network_after_create_repeat.interfaces[0].get(item.key, network_test_expected_defaults.get(item.key, none)) | trim
+          if item.key == 'comments'
+          else network_after_create_repeat.interfaces[0].get(item.key, network_test_expected_defaults.get(item.key, none))
+        ) == item.value
+  loop: "{{ network_case.expected_create | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+
+- name: Select update parameters for {{ network_case.iface }}
+  ansible.builtin.set_fact:
+    network_action_values: "{{ network_case['update'] }}"
+
+- name: Predict update of {{ network_case.iface }}
+  ansible.proxmox.proxmox_node_network: *network_action_arguments
+  check_mode: true
+  register: network_update_check
+
+- name: Independently read interface after predicted update {{ network_case.iface }}
+  ansible.proxmox.proxmox_node_network_info:
+    node: "{{ network_test_node }}"
+    iface: "{{ network_case.iface }}"
+  register: network_after_update_check
+
+- name: Assert predicted update did not persist
+  ansible.builtin.assert:
+    that:
+      - network_update_check is changed
+      - network_after_update_check is not changed
+      - network_after_update_check.interfaces | length == 1
+      - network_after_update_check.interfaces[0].iface == network_case.iface
+
+- name: Assert check-mode update left original values intact {{ network_case.iface }}
+  ansible.builtin.assert:
+    that:
+      - >-
+        (
+          network_after_update_check.interfaces[0].get(item.key, network_test_expected_defaults.get(item.key, none)) | int
+          if item.key in network_test_integer_fields
+          else network_after_update_check.interfaces[0].get(item.key, network_test_expected_defaults.get(item.key, none)) | trim
+          if item.key == 'comments'
+          else network_after_update_check.interfaces[0].get(item.key, network_test_expected_defaults.get(item.key, none))
+        ) == item.value
+  loop: "{{ network_case.expected_create | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+
+- name: Update {{ network_case.iface }}
+  ansible.proxmox.proxmox_node_network: *network_action_arguments
+  register: network_update
+
+- name: Independently read interface after update {{ network_case.iface }}
+  ansible.proxmox.proxmox_node_network_info:
+    node: "{{ network_test_node }}"
+    iface: "{{ network_case.iface }}"
+  register: network_updated_info
+
+- name: Assert update action and independent configuration read
+  ansible.builtin.assert:
+    that:
+      - network_update is changed
+      - network_updated_info is not changed
+      - network_updated_info.interfaces | length == 1
+      - network_update.interface.iface == network_updated_info.interfaces[0].iface
+      - network_update.interface.type == network_updated_info.interfaces[0].type
+
+- name: Assert updated values in both outputs {{ network_case.iface }}
+  ansible.builtin.assert:
+    that:
+      - >-
+        (
+          network_update.interface.get(item.key, network_test_expected_defaults.get(item.key, none)) | int
+          if item.key in network_test_integer_fields
+          else network_update.interface.get(item.key, network_test_expected_defaults.get(item.key, none)) | trim
+          if item.key == 'comments'
+          else network_update.interface.get(item.key, network_test_expected_defaults.get(item.key, none))
+        ) == item.value
+      - >-
+        (
+          network_updated_info.interfaces[0].get(item.key, network_test_expected_defaults.get(item.key, none)) | int
+          if item.key in network_test_integer_fields
+          else network_updated_info.interfaces[0].get(item.key, network_test_expected_defaults.get(item.key, none)) | trim
+          if item.key == 'comments'
+          else network_updated_info.interfaces[0].get(item.key, network_test_expected_defaults.get(item.key, none))
+        ) == item.value
+  loop: "{{ network_case.expected_update | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+
+- name: Repeat update to verify idempotency {{ network_case.iface }}
+  ansible.proxmox.proxmox_node_network: *network_action_arguments
+  register: network_update_repeat
+
+- name: Independently read interface after repeated update {{ network_case.iface }}
+  ansible.proxmox.proxmox_node_network_info:
+    node: "{{ network_test_node }}"
+    iface: "{{ network_case.iface }}"
+  register: network_after_update_repeat
+
+- name: Assert repeated update is idempotent in both module outputs
+  ansible.builtin.assert:
+    that:
+      - network_update_repeat is not changed
+      - network_after_update_repeat is not changed
+      - network_update_repeat.interface.iface == network_after_update_repeat.interfaces[0].iface
+      - network_update_repeat.interface.type == network_after_update_repeat.interfaces[0].type
+
+- name: Assert repeated update retained values {{ network_case.iface }}
+  ansible.builtin.assert:
+    that:
+      - >-
+        (
+          network_update_repeat.interface.get(item.key, network_test_expected_defaults.get(item.key, none)) | int
+          if item.key in network_test_integer_fields
+          else network_update_repeat.interface.get(item.key, network_test_expected_defaults.get(item.key, none)) | trim
+          if item.key == 'comments'
+          else network_update_repeat.interface.get(item.key, network_test_expected_defaults.get(item.key, none))
+        ) == item.value
+      - >-
+        (
+          network_after_update_repeat.interfaces[0].get(item.key, network_test_expected_defaults.get(item.key, none)) | int
+          if item.key in network_test_integer_fields
+          else network_after_update_repeat.interfaces[0].get(item.key, network_test_expected_defaults.get(item.key, none)) | trim
+          if item.key == 'comments'
+          else network_after_update_repeat.interfaces[0].get(item.key, network_test_expected_defaults.get(item.key, none))
+        ) == item.value
+  loop: "{{ network_case.expected_update | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"

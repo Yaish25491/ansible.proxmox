@@ -2,40 +2,83 @@
 # GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
 # SPDX-License-Identifier: GPL-3.0-or-later
 ---
-- name: Read the candidate before touching it
-  ansible.proxmox.proxmox_node_network_info:
-    node: '{{ proxmox_node }}'
-    iface: '{{ network_remove_iface }}'
-  register: network_cleanup_before
-  ignore_errors: true
-- name: Resolve the original fixture type
+- name: Select interface for reverse-order deletion {{ network_remove_iface }}
   ansible.builtin.set_fact:
-    network_cleanup_expected_type: >-
-      {{ (network_test_fixtures | selectattr("iface", "equalto", network_remove_iface) | first | default({'type': 'eth'})).type }}
-- name: Check current ownership rather than deleting a collision
-  ansible.builtin.set_fact:
-    network_cleanup_can_remove: >-
-      {{ network_cleanup_before is succeeded and (network_cleanup_before.interfaces | length == 0 or
-         (network_cleanup_before.interfaces[0].type == network_cleanup_expected_type and
-          (network_cleanup_before.interfaces[0].comments | default('') | trim in [network_test_marker, network_test_marker ~ ' updated'] or
-           (network_remove_iface in network_test_comment_resets and not network_cleanup_before.interfaces[0].comments | default('') | trim)))) }}
-- name: Remove only the owned configuration
+    network_remove_case: "{{ network_test_cases | selectattr('iface', 'equalto', network_remove_iface) | first }}"
+
+- name: Predict deletion of {{ network_remove_iface }}
   ansible.proxmox.proxmox_node_network:
-    node: '{{ proxmox_node }}'
-    iface: '{{ network_remove_iface }}'
+    node: "{{ network_test_node }}"
+    iface: "{{ network_remove_case.iface }}"
     state: absent
-  register: network_cleanup_removed
-  ignore_errors: true
-  when: network_cleanup_can_remove | bool
-- name: Independently verify each removal
+  check_mode: true
+  register: network_delete_check
+
+- name: Independently verify check-mode deletion left interface {{ network_remove_iface }}
   ansible.proxmox.proxmox_node_network_info:
-    node: '{{ proxmox_node }}'
-    iface: '{{ network_remove_iface }}'
-  register: network_cleanup_check
-  ignore_errors: true
-- name: Remember failures while continuing with remaining fixtures
-  ansible.builtin.set_fact:
-    network_cleanup_errors: '{{ network_cleanup_errors | default([]) + [network_remove_iface] }}'
-  when: >-
-    not network_cleanup_can_remove | bool or network_cleanup_removed is failed or network_cleanup_check is failed or
-    network_cleanup_check.interfaces | default([{}]) | length > 0
+    node: "{{ network_test_node }}"
+    iface: "{{ network_remove_case.iface }}"
+  register: network_after_delete_check
+
+- name: Assert predicted delete action and independent presence
+  ansible.builtin.assert:
+    that:
+      - network_delete_check is changed
+      - network_after_delete_check is not changed
+      - network_after_delete_check.interfaces | length == 1
+      - network_after_delete_check.interfaces[0].iface == network_remove_case.iface
+
+- name: Assert check-mode delete left updated configuration intact {{ network_remove_iface }}
+  ansible.builtin.assert:
+    that:
+      - >-
+        (
+          network_after_delete_check.interfaces[0].get(item.key, network_test_expected_defaults.get(item.key, none)) | int
+          if item.key in network_test_integer_fields
+          else network_after_delete_check.interfaces[0].get(item.key, network_test_expected_defaults.get(item.key, none)) | trim
+          if item.key == 'comments'
+          else network_after_delete_check.interfaces[0].get(item.key, network_test_expected_defaults.get(item.key, none))
+        ) == item.value
+  loop: "{{ network_remove_case.expected_update | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+
+- name: Delete {{ network_remove_iface }}
+  ansible.proxmox.proxmox_node_network:
+    node: "{{ network_test_node }}"
+    iface: "{{ network_remove_case.iface }}"
+    state: absent
+  register: network_delete
+
+- name: Independently verify interface was deleted {{ network_remove_iface }}
+  ansible.proxmox.proxmox_node_network_info:
+    node: "{{ network_test_node }}"
+    iface: "{{ network_remove_case.iface }}"
+  register: network_deleted_info
+
+- name: Assert delete action and independent absence
+  ansible.builtin.assert:
+    that:
+      - network_delete is changed
+      - network_deleted_info is not changed
+      - network_deleted_info.interfaces == []
+
+- name: Repeat delete to verify idempotency {{ network_remove_iface }}
+  ansible.proxmox.proxmox_node_network:
+    node: "{{ network_test_node }}"
+    iface: "{{ network_remove_case.iface }}"
+    state: absent
+  register: network_delete_repeat
+
+- name: Independently verify repeated delete remains absent
+  ansible.proxmox.proxmox_node_network_info:
+    node: "{{ network_test_node }}"
+    iface: "{{ network_remove_case.iface }}"
+  register: network_after_delete_repeat
+
+- name: Assert repeated delete is idempotent in both module outputs
+  ansible.builtin.assert:
+    that:
+      - network_delete_repeat is not changed
+      - network_after_delete_repeat is not changed
+      - network_after_delete_repeat.interfaces == []

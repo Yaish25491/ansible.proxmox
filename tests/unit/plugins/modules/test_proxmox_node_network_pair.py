@@ -15,6 +15,7 @@ import pytest
 from proxmoxer.core import ResourceException
 
 from ansible.module_utils import basic
+from ansible_collections.ansible.proxmox.plugins.module_utils.proxmox_node_network import ProxmoxNodeNetworkClient
 from ansible_collections.ansible.proxmox.plugins.modules import proxmox_node_network as action
 from ansible_collections.ansible.proxmox.plugins.modules import proxmox_node_network_info as info
 
@@ -124,6 +125,12 @@ def execute(module, client, handler=action.ProxmoxNodeNetworkModule):
     with pytest.raises(module.Exit) as result:
         subject.execute()
     return result.value.args[0]
+
+
+def test_network_modules_use_a_scoped_client_by_default(pool_environment):
+    module, _client, _api = pool_environment()
+    assert isinstance(action.ProxmoxNodeNetworkModule(module).client, ProxmoxNodeNetworkClient)
+    assert isinstance(info.ProxmoxNodeNetworkInfoModule(module).client, ProxmoxNodeNetworkClient)
 
 
 def bridge(**options):

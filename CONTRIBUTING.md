@@ -109,38 +109,24 @@ configuration.
 
 ## Node network configuration integration tests
 
-Run from the collection checkout with the shared private integration configuration:
+Run against the designated PVE node `pve02` from the collection checkout:
 
 ```bash
-ansible-test integration proxmox_node_network --local --python 3.11 --no-temp-workdir
+ansible-test integration proxmox_node_network
 ```
 
-Preparation uses the existing API identity with Administrator propagated on `/`
-to create a uniquely named, ownership-checked VM on `proxmox_node`.
-It downloads a checksum-verified Debian cloud image, installs Proxmox VE, OVS
-and FRR inside the guest, and creates dummy NICs and a VRF there. QEMU user-mode NAT
-provides outbound access without attaching the VM to an existing bridge.
-The hosting node needs 10 GiB available RAM, disk space for a 32 GiB guest,
-and outbound Debian/Proxmox repository access. Storage defaults are
-`network_test_guest_storage: local-lvm` and `network_test_media_storage: local`
-(the latter needs `iso` and `import` content enabled).
+The target exercises Linux bridge, bond and VLAN configuration, plus OVS bridge,
+bond and internal-port configuration. It uses the action and info modules for
+each check-mode prediction, create, update, idempotency check and deletion.
+The tests never apply network configuration. They run `state: reverted` before
+and after the suite to discard staged changes.
 
-The guest installs the originating controller's exact Ansible-core release or
-Git revision and matching Python family. The complete paired action/info suite
-runs inside this guest, including Linux
-and OVS interface types, addressing, reconciliation, resets, all native filters,
-populated SDN observations, permission denial, apply/reload/FRR and discard.
-Controlled fault scenarios exercise ignored writes, readback errors and task
-failure/timeout handling; these are distinct from real kernel reloads.
-The guest-agent channel remains available independently of guest networking.
-Hosting API credentials stay on the controller; the guest uses its own token.
-
-Cleanup runs in `always`, removes the owned guest, media and allocated volumes,
-and independently checks their absence and the unchanged hosting-node network.
-Guest logs are saved under ignored `tests/output/network-guest/`. Existing
-`vmbr0` and `vmbr1` are never selected as fixtures. The internal
-`network_test_in_guest` flag prevents recursive preparation and must not be set
-in the hosting-node configuration.
+**Warning:** `state: reverted` discards all pending node network changes on
+`pve02`, including changes staged by other operators. Run this target only when
+that is acceptable. The target also requires `vmbr100`, `bond100`, `vlan100`,
+`vmbr200`, `bond200` and `port200` to be unused. Cleanup removes owned
+interfaces in dependency order and verifies their absence and an empty pending
+diff.
 
 ## Shared LXC integration test prerequisites
 

@@ -249,12 +249,16 @@ from ansible_collections.ansible.proxmox.plugins.module_utils.proxmox import (
     proxmox_required_together,
 )
 from ansible_collections.ansible.proxmox.plugins.module_utils.proxmox_info import ProxmoxInfoModule
+from ansible_collections.ansible.proxmox.plugins.module_utils.proxmox_node_network import ProxmoxNodeNetworkClient
 
 
 class ProxmoxNodeNetworkInfoModule(ProxmoxInfoModule):
     """Read the native network list and optionally select an exact interface."""
 
     result_key = "interfaces"
+
+    def __init__(self, module, client=None):
+        super().__init__(module, client if client is not None else ProxmoxNodeNetworkClient(module))
 
     def prepare_result(self, changed, resource=None, **values):
         values["changes"] = getattr(self, "_changes", "")

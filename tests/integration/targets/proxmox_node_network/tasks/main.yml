@@ -2,39 +2,108 @@
 # GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
 # SPDX-License-Identifier: GPL-3.0-or-later
 ---
-- name: Prepare exercise and clean the owned network test environment
+- name: Exercise staged network configuration on pve02
   module_defaults:
-    group/ansible.proxmox.proxmox: &network_api
-      api_host: '{{ proxmox_api_host }}'
-      api_port: '{{ proxmox_api_port | default(8006) }}'
-      api_timeout: '{{ proxmox_api_timeout | default(60) }}'
-      api_user: '{{ proxmox_api_user | default(omit, true) }}'
-      api_otp: '{{ proxmox_api_otp | default(omit, true) }}'
-      api_token_id: '{{ proxmox_api_token_id | default(omit, true) }}'
-      api_token_secret: '{{ proxmox_api_token_secret | default(omit, true) }}'
-      validate_certs: '{{ proxmox_validate_certs | default(true) }}'
-      ca_path: '{{ proxmox_ca_path | default(omit, true) }}'
-    proxmox_node_network_fault_fixture: *network_api
-    proxmox_node_network_sdn_fixture:
-      <<: *network_api
-      node: '{{ proxmox_node }}'
-      zone: '{{ network_test_sdn_zone }}'
-      vnet: '{{ network_test_sdn_vnet }}'
-      fabric: '{{ network_test_sdn_fabric }}'
-      marker: '{{ network_test_marker }}'
-      allow_reload: '{{ network_test_allow_reload }}'
-    proxmox_node_network_guest_fixture:
-      <<: *network_api
-      node: '{{ proxmox_node }}'
-      vmid: '{{ network_test_guest_vmid }}'
-      name: '{{ network_test_guest_name }}'
-      storage: '{{ network_test_guest_storage }}'
-      media_storage: '{{ network_test_media_storage }}'
-      task_timeout: 1800
+    group/ansible.proxmox.proxmox:
+      api_host: "{{ proxmox_api_host }}"
+      api_port: "{{ proxmox_api_port | default(8006) }}"
+      api_timeout: "{{ proxmox_api_timeout | default(omit, true) }}"
+      api_user: "{{ proxmox_api_user | default(omit, true) }}"
+      api_otp: "{{ proxmox_api_otp | default(omit, true) }}"
+      api_token_id: "{{ proxmox_api_token_id | default(omit, true) }}"
+      api_token_secret: "{{ proxmox_api_token_secret | default(omit, true) }}"
+      ca_path: "{{ proxmox_ca_path | default(omit, true) }}"
+      validate_certs: "{{ proxmox_validate_certs | default(true) }}"
   block:
-    - name: Prepare an isolated test guest on the configured node
-      ansible.builtin.include_tasks: environment.yml
-      when: not network_test_in_guest | bool
-    - name: Exercise the paired modules inside the owned guest
-      ansible.builtin.include_tasks: exercise.yml
-      when: network_test_in_guest | bool
+    - name: Disable cleanup until the node and fixture names pass preflight
+      ansible.builtin.set_fact:
+        network_cleanup_allowed: false
+        network_revert_allowed: false
+
+    - name: Verify the designated pve02 node exists
+      ansible.proxmox.proxmox_node_info:
+        node: "{{ network_test_node }}"
+      register: network_node_preflight
+
+    - name: Require the designated node before resetting staged network configuration
+      ansible.builtin.assert:
+        that:
+          - network_test_node == 'pve02'
+          - network_node_preflight is not changed
+          - network_node_preflight.nodes | length == 1
+          - network_node_preflight.nodes[0].node == 'pve02'
+
+    - name: Enable the requested pre-test revert and always-run final revert
+      ansible.builtin.set_fact:
+        network_revert_allowed: true
+
+    - name: Read pve02 pending network changes before the pre-test revert
+      ansible.proxmox.proxmox_node_network_info:
+        node: "{{ network_test_node }}"
+      register: network_before_reset
+
+    - name: Revert all staged node network changes before testing
+      ansible.proxmox.proxmox_node_network:
+        node: "{{ network_test_node }}"
+        state: reverted
+      register: network_pre_test_revert
+
+    - name: Independently read pve02 after the pre-test revert
+      ansible.proxmox.proxmox_node_network_info:
+        node: "{{ network_test_node }}"
+      register: network_after_reset
+
+    - name: Assert pre-test revert output and independent reset state
+      ansible.builtin.assert:
+        that:
+          - network_before_reset is not changed
+          - (network_pre_test_revert is changed) == (network_before_reset.changes | trim | length > 0)
+          - network_after_reset is not changed
+          - network_after_reset.changes | trim == ''
+
+    - name: Require unused fixture names after the pre-test revert
+      ansible.builtin.assert:
+        that:
+          - >-
+            network_test_ifaces
+            | intersect(network_after_reset.interfaces | map(attribute='iface') | list)
+            | length == 0
+        fail_msg: >-
+          Network tests require unused vmbr100, bond100, vlan100, vmbr200,
+          bond200, and port200 interfaces on pve02 after reverting staged changes.
+
+    - name: Enable ownership-checked cleanup after preflight
+      ansible.builtin.set_fact:
+        network_cleanup_allowed: true
+
+    - name: Create, update, and verify Linux network interfaces
+      ansible.builtin.include_tasks: create_update.yml
+      loop: "{{ network_test_cases[:3] }}"
+      loop_control:
+        loop_var: network_case
+        label: "{{ network_case.iface }}"
+
+    - name: Create, update, and verify OVS network interfaces
+      ansible.builtin.include_tasks: create_update.yml
+      loop: "{{ network_test_cases[3:] }}"
+      loop_control:
+        loop_var: network_case
+        label: "{{ network_case.iface }}"
+
+    - name: Delete dependent interfaces before their parents
+      ansible.builtin.include_tasks: remove.yml
+      loop: "{{ network_test_cleanup_order }}"
+      loop_control:
+        loop_var: network_remove_iface
+        label: "{{ network_remove_iface }}"
+
+  always:
+    - name: Clean fixtures and revert staged changes even after a test failure
+      block:
+        - name: Clean up only interfaces owned by this test run
+          ansible.builtin.include_tasks: cleanup.yml
+          when: network_cleanup_allowed | default(false) | bool
+      always:
+        - name: Revert staged pve02 network changes after testing
+          ansible.builtin.include_tasks: revert.yml
+          when: network_revert_allowed | default(false) | bool

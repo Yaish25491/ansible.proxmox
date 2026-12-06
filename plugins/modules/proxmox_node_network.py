@@ -513,6 +513,7 @@ from ansible_collections.ansible.proxmox.plugins.module_utils.proxmox import (
     proxmox_required_together,
     proxmox_resource_argument_spec,
 )
+from ansible_collections.ansible.proxmox.plugins.module_utils.proxmox_node_network import ProxmoxNodeNetworkClient
 from ansible_collections.ansible.proxmox.plugins.module_utils.proxmox_resource import ProxmoxResourceModule
 from ansible_collections.ansible.proxmox.plugins.module_utils.proxmox_task import ProxmoxTask
 
@@ -536,6 +537,9 @@ class ProxmoxNodeNetworkModule(ProxmoxResourceModule):
                        "OVSBridge": ("ovs_ports",), "OVSBond": ("ovs_bonds",)}
     interface_types = ("bridge", "bond", "vlan", "eth", "alias", "OVSBridge", "OVSBond", "OVSPort", "OVSIntPort", "unknown")
     port_settings = ("bridge_ports", "slaves", "ovs_ports", "ovs_bonds")
+
+    def __init__(self, module, client=None):
+        super().__init__(module, client if client is not None else ProxmoxNodeNetworkClient(module))
 
     @staticmethod
     def _valid_iface(value):

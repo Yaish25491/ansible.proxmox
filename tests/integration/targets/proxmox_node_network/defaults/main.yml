@@ -2,85 +2,218 @@
 # GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
 # SPDX-License-Identifier: GPL-3.0-or-later
 ---
-proxmox_node: pve01
-network_test_allow_staging: true
-network_test_full_coverage: true
-network_test_marker: Ansible owned network {{ integration_resource_ids | join("-") }}
-network_test_bridge: vmbr{{ integration_resource_ids[0] }}
-network_test_bond: bond{{ integration_resource_ids[0] }}
-network_test_vlan: '{{ network_test_bridge }}.42'
-network_test_fixtures:
-  - iface: '{{ network_test_spare_nics[0] }}'
-    type: eth
-  - iface: '{{ network_test_spare_nics[1] }}'
-    type: eth
-  - iface: '{{ network_test_bond }}'
-    type: bond
-    slaves: []
-    bond_mode: active-backup
-  - iface: '{{ network_test_bridge }}'
+network_test_node: pve02
+network_test_marker: "Ansible node network integration {{ integration_resource_ids | join('-') }}"
+network_test_integer_fields:
+  - autostart
+  - bridge_vlan_aware
+  - mtu
+  - vlan-id
+  - ovs_tag
+network_test_expected_defaults:
+  autostart: 0
+network_test_ifaces:
+  - vmbr100
+  - bond100
+  - vlan100
+  - vmbr200
+  - bond200
+  - port200
+network_test_cleanup_order:
+  - vlan100
+  - bond100
+  - vmbr100
+  - port200
+  - bond200
+  - vmbr200
+network_test_cases:
+  - iface: vmbr100
     type: bridge
-    bridge_ports: []
-    bridge_vlan_aware: true
-    cidr: 192.0.2.1/24
-    cidr6: fd53:7c9e:47::1/64
-  - iface: '{{ network_test_vlan }}'
+    comments: "{{ network_test_marker }} vmbr100"
+    create:
+      bridge_ports: []
+      bridge_vlan_aware: true
+      bridge_vids: "100-110"
+      cidr: 192.0.2.100/24
+      cidr6: fd53:7c9e:47::100/64
+      mtu: 1500
+      autostart: false
+      comments: "{{ network_test_marker }} vmbr100"
+    expected_create:
+      type: bridge
+      bridge_vlan_aware: 1
+      bridge_vids: "100-110"
+      cidr: 192.0.2.100/24
+      cidr6: fd53:7c9e:47::100/64
+      mtu: 1500
+      autostart: 0
+      comments: "{{ network_test_marker }} vmbr100"
+    update:
+      bridge_ports: []
+      bridge_vlan_aware: true
+      bridge_vids: "200-210"
+      cidr: 198.51.100.100/24
+      cidr6: fd53:7c9e:47::101/64
+      mtu: 1600
+      autostart: true
+      comments: "{{ network_test_marker }} vmbr100"
+    expected_update:
+      type: bridge
+      bridge_vlan_aware: 1
+      bridge_vids: "200-210"
+      cidr: 198.51.100.100/24
+      cidr6: fd53:7c9e:47::101/64
+      mtu: 1600
+      autostart: 1
+      comments: "{{ network_test_marker }} vmbr100"
+  - iface: bond100
+    type: bond
+    comments: "{{ network_test_marker }} bond100"
+    create:
+      slaves: []
+      bond_mode: balance-xor
+      bond_xmit_hash_policy: layer2
+      mtu: 1500
+      autostart: false
+      comments: "{{ network_test_marker }} bond100"
+    expected_create:
+      type: bond
+      bond_mode: balance-xor
+      bond_xmit_hash_policy: layer2
+      mtu: 1500
+      autostart: 0
+      comments: "{{ network_test_marker }} bond100"
+    update:
+      slaves: []
+      bond_mode: 802.3ad
+      bond_xmit_hash_policy: layer2+3
+      mtu: 1600
+      autostart: true
+      comments: "{{ network_test_marker }} bond100"
+    expected_update:
+      type: bond
+      bond_mode: 802.3ad
+      bond_xmit_hash_policy: layer2+3
+      mtu: 1600
+      autostart: 1
+      comments: "{{ network_test_marker }} bond100"
+  - iface: vlan100
     type: vlan
-    vlan_raw_device: '{{ network_test_bridge }}'
-    vlan_id: 42
-  - iface: '{{ network_test_alias }}'
-    type: alias
-    cidr: 192.0.2.43/24
-  - iface: '{{ network_test_ovs_bridge }}'
+    comments: "{{ network_test_marker }} vlan100"
+    create:
+      vlan_raw_device: bond100
+      vlan_id: 100
+      mtu: 1450
+      autostart: false
+      comments: "{{ network_test_marker }} vlan100"
+    expected_create:
+      type: vlan
+      vlan-raw-device: bond100
+      vlan-id: 100
+      mtu: 1450
+      autostart: 0
+      comments: "{{ network_test_marker }} vlan100"
+    update:
+      vlan_raw_device: bond100
+      vlan_id: 100
+      mtu: 1500
+      autostart: true
+      comments: "{{ network_test_marker }} vlan100"
+    expected_update:
+      type: vlan
+      vlan-raw-device: bond100
+      vlan-id: 100
+      mtu: 1500
+      autostart: 1
+      comments: "{{ network_test_marker }} vlan100"
+  - iface: vmbr200
     type: OVSBridge
-    ovs_ports: []
-  - iface: '{{ network_test_ovs_internal }}'
-    type: OVSIntPort
-    ovs_bridge: '{{ network_test_ovs_bridge }}'
-    ovs_tag: 42
-    ovs_options: vlan_mode=access
-  - iface: '{{ network_test_ovs_bond }}'
+    comments: "{{ network_test_marker }} vmbr200"
+    create:
+      ovs_ports: []
+      ovs_options: datapath_type=netdev
+      mtu: 1500
+      autostart: false
+      comments: "{{ network_test_marker }} vmbr200"
+    expected_create:
+      type: OVSBridge
+      ovs_options: datapath_type=netdev
+      mtu: 1500
+      autostart: 0
+      comments: "{{ network_test_marker }} vmbr200"
+    update:
+      ovs_ports: []
+      ovs_options: datapath_type=system
+      mtu: 1600
+      autostart: true
+      comments: "{{ network_test_marker }} vmbr200"
+    expected_update:
+      type: OVSBridge
+      ovs_options: datapath_type=system
+      mtu: 1600
+      autostart: 1
+      comments: "{{ network_test_marker }} vmbr200"
+  - iface: bond200
     type: OVSBond
-    ovs_bridge: '{{ network_test_ovs_bridge }}'
-    ovs_bonds: []
-    bond_mode: active-backup
-  - iface: cfg{{ integration_resource_ids[0] }}
-    type: unknown
-    comments: '{{ network_test_marker }}'
-  - iface: '{{ network_test_custom_vlan }}'
-    type: vlan
-    vlan_raw_device: '{{ network_test_bridge }}'
-    vlan_id: 43
-  - iface: lo:{{ integration_resource_ids[1] }}
-    type: alias
-    cidr: 203.0.113.10/32
-  - iface: '{{ network_test_preseeded_ifaces[0] }}'
-    type: eth
-  - iface: '{{ network_test_preseeded_ifaces[1] }}'
-    type: eth
-  - iface: '{{ network_test_preseeded_ifaces[2] }}'
-    type: eth
-network_test_preseeded_ifaces:
-  - eth{{ integration_resource_ids[0] | int + 40000 }}
-  - eth{{ integration_resource_ids[0] | int + 50000 }}
-  - eth{{ integration_resource_ids[0] | int + 60000 }}
-network_test_allow_reload: false
-network_test_spare_nics:
-  - eth{{ integration_resource_ids[0] }}
-  - eth{{ integration_resource_ids[1] }}
-network_test_vrf: vrf{{ integration_resource_ids[0] }}
-network_test_alias: '{{ network_test_bridge }}:42'
-network_test_ovs_bridge: vmbr{{ integration_resource_ids[1] }}
-network_test_ovs_internal: int{{ integration_resource_ids[0] }}
-network_test_ovs_bond: bond{{ integration_resource_ids[1] }}
-network_test_custom_vlan: vlx{{ integration_resource_ids[0] }}
-network_test_denied_user: ansible-net-{{ integration_resource_ids | join('') }}@pve
-network_test_sdn_zone: nz{{ integration_resource_ids[0] }}
-network_test_sdn_vnet: nv{{ integration_resource_ids[0] }}
-network_test_sdn_fabric: nf{{ integration_resource_ids[0] }}
-network_test_in_guest: false
-network_test_guest_storage: local-lvm
-network_test_media_storage: local
-network_test_guest_vmid: '{{ integration_resource_ids[0] }}'
-network_test_guest_name: ansible-netenv-{{ integration_resource_ids | join('-') }}
-network_test_image_url: https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2
+    comments: "{{ network_test_marker }} bond200"
+    create:
+      ovs_bridge: vmbr200
+      ovs_bonds: []
+      ovs_tag: 200
+      bond_mode: active-backup
+      comments: "{{ network_test_marker }} bond200"
+    expected_create:
+      type: OVSBond
+      ovs_bridge: vmbr200
+      ovs_tag: 200
+      bond_mode: active-backup
+      comments: "{{ network_test_marker }} bond200"
+    update:
+      ovs_bridge: vmbr200
+      ovs_bonds: []
+      ovs_tag: 201
+      bond_mode: balance-slb
+      comments: "{{ network_test_marker }} bond200"
+    expected_update:
+      type: OVSBond
+      ovs_bridge: vmbr200
+      ovs_tag: 201
+      bond_mode: balance-slb
+      comments: "{{ network_test_marker }} bond200"
+  - iface: port200
+    type: OVSIntPort
+    comments: "{{ network_test_marker }} port200"
+    create:
+      ovs_bridge: vmbr200
+      ovs_tag: 200
+      ovs_options: vlan_mode=access
+      cidr: 192.0.2.200/24
+      cidr6: fd53:7c9e:47::200/64
+      mtu: 1500
+      comments: "{{ network_test_marker }} port200"
+    expected_create:
+      type: OVSIntPort
+      ovs_bridge: vmbr200
+      ovs_tag: 200
+      ovs_options: vlan_mode=access
+      cidr: 192.0.2.200/24
+      cidr6: fd53:7c9e:47::200/64
+      mtu: 1500
+      comments: "{{ network_test_marker }} port200"
+    update:
+      ovs_bridge: vmbr200
+      ovs_tag: 201
+      ovs_options: vlan_mode=native-untagged
+      cidr: 198.51.100.200/24
+      cidr6: fd53:7c9e:47::201/64
+      mtu: 1600
+      comments: "{{ network_test_marker }} port200"
+    expected_update:
+      type: OVSIntPort
+      ovs_bridge: vmbr200
+      ovs_tag: 201
+      ovs_options: vlan_mode=native-untagged
+      cidr: 198.51.100.200/24
+      cidr6: fd53:7c9e:47::201/64
+      mtu: 1600
+      comments: "{{ network_test_marker }} port200"

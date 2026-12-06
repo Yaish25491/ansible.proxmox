@@ -1,0 +1,75 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Select cleanup ownership {{ network_cleanup_iface }}
+  ansible.builtin.set_fact:
+    network_cleanup_case: "{{ network_test_cases | selectattr('iface', 'equalto', network_cleanup_iface) | first }}"
+
+- name: Remove and verify owned configuration without touching unowned interfaces {{ network_cleanup_iface }}
+  block:
+    - name: Read interface before cleanup {{ network_cleanup_iface }}
+      ansible.proxmox.proxmox_node_network_info:
+        node: "{{ network_test_node }}"
+        iface: "{{ network_cleanup_iface }}"
+      register: network_cleanup_before
+
+    - name: Require interface to be absent or owned by this test {{ network_cleanup_iface }}
+      ansible.builtin.assert:
+        that:
+          - network_cleanup_before.interfaces | length <= 1
+          - >-
+            network_cleanup_before.interfaces | length == 0
+            or (
+              network_cleanup_before.interfaces[0].type == network_cleanup_case.type
+              and
+              network_cleanup_before.interfaces[0].get('comments', '') | trim
+              == network_cleanup_case.comments
+            )
+        fail_msg: "Refusing to remove {{ network_cleanup_iface }} because its ownership marker does not match."
+
+    - name: Delete owned interface configuration {{ network_cleanup_iface }}
+      ansible.proxmox.proxmox_node_network:
+        node: "{{ network_test_node }}"
+        iface: "{{ network_cleanup_iface }}"
+        state: absent
+      register: network_cleanup_action
+      when: >-
+        network_cleanup_before.interfaces | length == 0
+        or (
+          network_cleanup_before.interfaces[0].type == network_cleanup_case.type
+          and
+          network_cleanup_before.interfaces[0].get('comments', '') | trim
+          == network_cleanup_case.comments
+        )
+
+    - name: Assert cleanup action agrees with the independent pre-cleanup read
+      ansible.builtin.assert:
+        that:
+          - >-
+            (network_cleanup_action is changed)
+            == (network_cleanup_before.interfaces | length == 1)
+
+    - name: Independently read interface after cleanup {{ network_cleanup_iface }}
+      ansible.proxmox.proxmox_node_network_info:
+        node: "{{ network_test_node }}"
+        iface: "{{ network_cleanup_iface }}"
+      register: network_cleanup_after
+
+    - name: Assert interface is absent after cleanup {{ network_cleanup_iface }}
+      ansible.builtin.assert:
+        that:
+          - network_cleanup_after is not changed
+          - network_cleanup_after.interfaces == []
+
+  rescue:
+    - name: Record cleanup failure and continue with remaining interfaces
+      ansible.builtin.set_fact:
+        network_cleanup_failures: >-
+          {{
+            network_cleanup_failures
+            + [
+                network_cleanup_iface ~ ': '
+                ~ (ansible_failed_result.msg | default(ansible_failed_result | string))
+              ]
+          }}
